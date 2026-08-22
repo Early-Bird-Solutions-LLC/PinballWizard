@@ -36,6 +36,10 @@ on:
       - 'infra/**'
       - '.github/workflows/**'
   schedule:
+    # IMPORTANT — 60-day auto-disable: GitHub silently disables scheduled workflows
+    # when a repo has no activity for 60 days. If this cron stops firing, re-enable
+    # via Actions → "Docs Agent" → "Enable workflow". Any push to main resets the
+    # 60-day counter. See .github/SCHEDULED-WORKFLOWS.md for the full policy.
     - cron: '23 8 * * 1'   # Mondays 08:23 UTC — weekly full sweep (low-traffic slot)
   workflow_dispatch:
     inputs:
@@ -178,4 +182,26 @@ jobs:
               await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: existing.data[0].number, body });
             } else {
               await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo, title, body, labels: ['docs-agent-failure'] });
+            }
+
+      - name: Close the alarm on success
+        if: success()
+        uses: actions/github-script@v9
+        with:
+          script: |
+            // Close any open docs-agent-failure issue — the agent ran cleanly.
+            const issues = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo,
+              state: 'open', labels: 'docs-agent-failure'
+            });
+            for (const issue of issues.data) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: issue.number,
+                body: `Docs agent ran successfully. Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
+              });
+              await github.rest.issues.update({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: issue.number, state: 'closed'
+              });
             }

@@ -15,6 +15,10 @@ name: Corpus coverage
 
 on:
   schedule:
+    # IMPORTANT — 60-day auto-disable: GitHub silently disables scheduled workflows
+    # when a repo has no activity for 60 days. If this cron stops firing, re-enable
+    # via Actions → "Corpus coverage" → "Enable workflow". Any push to main resets
+    # the 60-day counter. See .github/SCHEDULED-WORKFLOWS.md for the full policy.
     - cron: '41 6 * * *' # daily, offset off top-of-hour
   workflow_dispatch: {}
 

@@ -20,6 +20,10 @@ name: Scheduled canary
 
 on:
   schedule:
+    # IMPORTANT — 60-day auto-disable: GitHub silently disables scheduled workflows
+    # when a repo has no activity for 60 days. If this cron stops firing, re-enable
+    # via Actions → "Scheduled canary" → "Enable workflow". Any push to main resets
+    # the 60-day counter. See .github/SCHEDULED-WORKFLOWS.md for the full policy.
     - cron: '17 */6 * * *' # every 6h, offset to dodge top-of-hour GH congestion
   workflow_dispatch: {}
 
@@ -103,6 +107,8 @@ jobs:
       # live site is visible without anyone watching the Actions tab. Honest
       # failure surfacing per invariant #17 — a red cron nobody sees is a
       # masked failure.
+      # Uses the canary-failure label (not the generic 'bug') so the open/comment/close
+      # cycle targets only canary issues and the dedupe search is unambiguous.
       - name: Raise the alarm
         if: failure()
         env:
@@ -110,10 +116,24 @@ jobs:
         run: |
           title="Scheduled canary FAILING against the deployed app"
           body="Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
-          existing=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          # Ensure the label exists (idempotent — creates or updates).
+          gh label create canary-failure --color E11D48 --description "Scheduled canary is failing against the live app" --force 2>/dev/null || true
+          existing=$(gh issue list --state open --label canary-failure --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Still failing. $body"
           else
-            alarm_body=$(printf 'The 6-hourly E2E canary failed against the live site. %s\n\nTriage: check the TRX artifact; the four tests cover circuit interactivity, cited asks, cache-hit replay, and multi-turn follow-up. Close this issue when a run goes green.' "$body")
-            gh issue create --title "$title" --label bug --body "$alarm_body"
+            alarm_body=$(printf 'The 6-hourly E2E canary failed against the live site. %s\n\nTriage: check the TRX artifact; the four tests cover circuit interactivity, cited asks, cache-hit replay, and multi-turn follow-up. This issue auto-closes when a run goes green.' "$body")
+            gh issue create --title "$title" --label canary-failure --body "$alarm_body"
+          fi
+
+      - name: Close the alarm on green
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Scheduled canary FAILING against the deployed app"
+          existing=$(gh issue list --state open --label canary-failure --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "Canary is green. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            gh issue close "$existing"
           fi

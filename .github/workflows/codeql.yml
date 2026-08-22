@@ -30,6 +30,11 @@ on:
       - '.claude/**'
   schedule:
     # Mondays 06:00 UTC — same cadence as Dependabot so the two land together.
+    # IMPORTANT — 60-day auto-disable: GitHub silently disables scheduled workflows
+    # when a repo has no activity for 60 days. If the weekly scan stops firing,
+    # re-enable via Actions → "CodeQL" → "Enable workflow". Push/PR triggers are
+    # unaffected — only the schedule is disabled. Any push to main resets the counter.
+    # See .github/SCHEDULED-WORKFLOWS.md for the full policy.
     - cron: '0 6 * * 1'
 
 permissions:

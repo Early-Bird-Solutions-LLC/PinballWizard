@@ -280,3 +280,44 @@ jobs:
           path: circuit-results/**/*.trx
           if-no-files-found: warn
           retention-days: 14
+
+  report:
+    # CI-health reporter — push-to-main only (PRs already have a visible red check).
+    # Any failed CI job on main opens or updates one deduplicated issue so a broken
+    # main build is visible without watching the Actions tab. A fully-green push
+    # closes the issue automatically. Mirrors the deploy.yml report job pattern.
+    name: Report CI health (push to main only)
+    runs-on: ubuntu-latest
+    needs: [build-and-test, ui-tests]
+    if: ${{ always() && github.event_name == 'push' }}
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Without GH_REPO, `gh issue` tries to infer the repo from a git remote and
+      # fails ("not a git repository") since this job has no checkout step.
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Open or update the ci-failure issue
+        if: ${{ contains(needs.*.result, 'failure') }}
+        run: |
+          title="🚨 CI failing on main"
+          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          body=$(printf 'CI failed on `%s`.\n\nRun: %s\nTime: %s\n\nTriage: open the run, find the failed job (build-and-test / ui-tests), and fix-forward or revert. This issue auto-closes when a CI run on main goes green.' \
+            "${{ github.sha }}" "$run_url" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+          # Ensure the label exists (idempotent — creates or updates).
+          gh label create ci-failure --color E11D48 --description "CI is failing on main" --force 2>/dev/null || true
+          existing=$(gh issue list --state open --label ci-failure --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "Still failing on \`${{ github.sha }}\`. $run_url"
+          else
+            gh issue create --title "$title" --label ci-failure --body "$body"
+          fi
+
+      - name: Close the ci-failure issue on a green CI run
+        if: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        run: |
+          for n in $(gh issue list --state open --label ci-failure --json number --jq '.[].number'); do
+            gh issue comment "$n" --body "✅ Resolved by \`${{ github.sha }}\` — CI green. Closing."
+            gh issue close "$n"
+          done

@@ -893,6 +893,31 @@ jobs:
             gh issue create --title "$title" --label deploy-failure --body "$body"
           fi
 
+      # Cancellation is neither a success nor a failure, so neither step above fires.
+      # The common cause is concurrency cancel-in-progress (a new push supersedes this
+      # run). The risky case is a runner timeout or manual stop when a deploy-failure
+      # issue is already open — that issue can never be closed by a cancelled run, so
+      # we add a comment to preserve traceability. We do NOT open a new issue for a
+      # cancelled run (cancellation is not itself a deployment failure).
+      - name: Note cancellation on open deploy-failure issue
+        if: ${{ contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'failure') }}
+        run: |
+          existing=$(gh issue list --state open --label deploy-failure --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            THIS_RUN_ID="${{ github.run_id }}"
+            # Look for a superseding run (higher run ID on the same workflow/branch).
+            superseding_id=$(gh api "repos/${{ github.repository }}/actions/workflows/deploy.yml/runs?branch=main&per_page=5" \
+              | jq -r --argjson this_id "${THIS_RUN_ID}" \
+                  '([.workflow_runs[] | select(.id > $this_id)] | first | .id) // ""' 2>/dev/null || true)
+            if [ -n "$superseding_id" ]; then
+              superseding_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${superseding_id}"
+              gh issue comment "$existing" --body "Deploy run cancelled on \`${{ github.sha }}\` (likely superseded by a newer push). ${run_url}\nSuperseding run: ${superseding_url} — it will close this issue if it deploys green."
+            else
+              gh issue comment "$existing" --body "Deploy run cancelled on \`${{ github.sha }}\` with no obvious superseding run. ${run_url} — if no subsequent deploy goes green, manual triage may be needed."
+            fi
+          fi
+
       - name: Close the deploy-failure issue on a green deploy
         if: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
         run: |
