@@ -1,0 +1,65 @@
+name: Alert coverage
+
+# Asks whether real production telemetry actually reaches each deployed alert
+# rule's query — the half of the question Invoke-AlertProof.ps1 cannot answer.
+#
+# That script injects synthetic telemetry and confirms an email arrives, which
+# proves the RULE. It says nothing about whether the application ever emits the
+# metric the rule reads. On 2026-08-22 an audit found two rules that no real
+# telemetry had reached in 30 days — including the only cost guardrail on a
+# project with a $300–400/mo cap — and both had passed the injection drill.
+#
+# ROLLOUT: advisory first, deliberately. The check currently reports and always
+# exits 0, because two known gaps exist today and a check that goes red on day
+# one gets muted on day two. Once Lane A repoints those rules, add -FailOnGap
+# to the run step below and this becomes a real gate. Do not add -FailOnGap
+# while a known gap is outstanding.
+
+on:
+  schedule:
+    # Daily. NOTE: GitHub silently disables scheduled workflows in a repo with
+    # no activity for 60 days — see .github/SCHEDULED-WORKFLOWS.md.
+    - cron: '37 7 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    # Alert rules live in infra/modules/shared.bicep, so re-check whenever the
+    # rules themselves change — that is when a rule most easily acquires a
+    # query nothing will ever reach.
+    paths:
+      - 'infra/**'
+      - '.github/workflows/alert-coverage.yml'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: alert-coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    name: Does real telemetry reach each alert?
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure login
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Check alert coverage
+        shell: pwsh
+        run: |
+          ./infra/scripts/Test-AlertCoverage.ps1 |
+            Tee-Object -FilePath coverage.txt
+          # Surface the table on the run summary so a gap is visible without
+          # opening the log.
+          "## Alert coverage`n`n``````" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          Get-Content coverage.txt | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "``````" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append

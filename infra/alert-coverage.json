@@ -1,0 +1,24 @@
+{
+  "_comment": [
+    "Alert rules whose query is EXPECTED to have no input, with the reason and a review date.",
+    "Read by infra/scripts/Test-AlertCoverage.ps1.",
+    "",
+    "No mechanical test can tell 'this metric is never emitted because the code path is broken'",
+    "from 'this counter only increments on a failure that has not happened'. Both look like zero.",
+    "So the distinction is a human judgement, recorded here, in the repo, with a name on it -",
+    "rather than a silence the checker has to guess at.",
+    "",
+    "An entry here is a claim that zero is HEALTHY for this rule. It is not a way to quiet a",
+    "rule that is genuinely broken: that is the exact move that would turn this check into",
+    "theatre. If you are tempted to add an entry to make the check green, fix the rule instead.",
+    "reviewBy exists so a declaration cannot quietly outlive the reasoning behind it."
+  ],
+  "expectedEmpty": {
+    "pinwiz-alert-dead-letters": {
+      "reason": "pinwiz.rag.changefeed_dead_letter_total only increments when a Change Feed document exhausts its retries and is dead-lettered. Zero is the healthy steady state, and has been for the whole 30-day baseline.",
+      "unverifiedRisk": "Because the counter has never incremented in production, the emitting path at CosmosChangeFeedHostedService.cs:394 has never been exercised end-to-end. Invoke-AlertProof.ps1 proves the rule fires on injected data; nothing yet proves the app would emit on a real dead-letter. Treat this rule as UNVERIFIED rather than proven.",
+      "declaredBy": "alerting review 2026-08-22",
+      "reviewBy": "2026-11-22"
+    }
+  }
+}

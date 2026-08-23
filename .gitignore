@@ -97,6 +97,12 @@ infra/**/*.json
 infra/build/
 infra/**/build/
 
+# ...but alert-coverage.json is hand-authored configuration, not build output:
+# it records which alert rules are EXPECTED to have no input and why, and is
+# read by infra/scripts/Test-AlertCoverage.ps1 in CI. Negated explicitly rather
+# than force-added, so it does not read as ignored to the next person or tool.
+!infra/alert-coverage.json
+
 # Operator-driven log outputs from manual H1/H2/H3 chain runs (Bicep
 # apply, OPDB sync, recuration dry-runs, eval baseline runs, etc.).
 # These are local diagnostic artifacts; the canonical results are the
