@@ -256,3 +256,87 @@ output wizardPrincipalId string = shared.outputs.wizardPrincipalId
 output wizardFqdn string = shared.outputs.wizardFqdn
 output apiContainerAppName string = shared.outputs.apiContainerAppName
 output apiPrincipalId string = shared.outputs.apiPrincipalId
+
+// -----------------------------------------------------------------------------
+// A1 — Azure subscription budget
+// -----------------------------------------------------------------------------
+// Microsoft.Consumption/budgets is an extension resource (SupportsExtension —
+// verified via az provider show -n Microsoft.Consumption 2026-08-23). It can be
+// scoped at subscription, resource group, or management group; subscription scope
+// matches the $300/mo cap which applies to the whole pinwiz.ai subscription, not
+// just to rg-pinwiz-shared-dev. main-shared.bicep has targetScope='subscription',
+// so the budget is placed here rather than in modules/shared.bicep (RG-scoped).
+//
+// API version 2024-08-01 chosen — stable (not preview), recently shipped, verified
+// present in az provider show resourceTypes[].apiVersions 2026-08-23.
+//
+// timePeriod.startDate constraint: must be the first day of a calendar month in
+// ISO 8601 datetime format. Verified: ARM rejects non-first-of-month dates with
+// "StartDate should be the first day of the month". Using 2026-08-01T00:00:00Z.
+//
+// notifications.contactGroups routes to the pinwiz-ops-alerts-dev action group
+// defined in modules/shared.bicep (opsActionGroup → opsActionGroupId output).
+// The action group already emails jim@earlybirdsolutions.com; the budget fires
+// the same channel so cost alerts surface alongside other operational alerts.
+//
+// Thresholds — all as percentages of the $300 budget amount:
+//   80%  actual ($240) — early-warning with ~7 days of burn runway; time to
+//        investigate before hitting the cap. Matches the recommended early-warning
+//        point from Azure Well-Architected Framework cost management guidance.
+//  100%  actual ($300) — at cap; immediate action required (reduce usage, scale
+//        down resources, or approve overage for the current month).
+//  110%  forecasted ($330) — Azure's spend forecast predicts a breach; fires
+//        before actual overrun so intervention is still possible. Forecasted
+//        alerts use Azure Cost Management projection, not just current spend.
+//
+// The budget is gated on deployPhase2 because the action group that receives
+// notifications is also gated on deployPhase2. When deployPhase2=false the
+// action group does not exist, so contactGroups would contain an invalid ID.
+// Phase 1 costs are ~$30/mo (well below the $300 cap) so no Phase 1 guardrail
+// is omitted in practice.
+resource monthlyBudget 'Microsoft.Consumption/budgets@2024-08-01' = if (deployPhase2) {
+  name: 'pinwiz-budget-monthly'
+  properties: {
+    category: 'Cost'
+    // $300 is the lower bound of the documented $300-400/mo cap (CLAUDE.md, guardrails.md).
+    // Using the lower bound gives the most conservative alert margin.
+    amount: 300
+    timeGrain: 'Monthly'
+    timePeriod: {
+      // First day of current month. ARM requires first-of-month in ISO 8601 format.
+      startDate: '2026-08-01T00:00:00Z'
+    }
+    filter: {}
+    notifications: {
+      // 80% actual — early warning; ~$240 spend
+      'cost-80-actual': {
+        enabled: true
+        operator: 'GreaterThan'
+        threshold: 80
+        thresholdType: 'Actual'
+        // contactEmails required by Bicep type definition even when contactGroups is set
+        // (verified: Bicep warns without it; ARM accepts contactGroups alone at runtime).
+        contactEmails: []
+        contactGroups: [shared.outputs.opsActionGroupId]
+      }
+      // 100% actual — at cap; immediate action required
+      'cost-100-actual': {
+        enabled: true
+        operator: 'GreaterThan'
+        threshold: 100
+        thresholdType: 'Actual'
+        contactEmails: []
+        contactGroups: [shared.outputs.opsActionGroupId]
+      }
+      // 110% forecasted — Azure predicts a breach; fire before it lands
+      'cost-110-forecasted': {
+        enabled: true
+        operator: 'GreaterThan'
+        threshold: 110
+        thresholdType: 'Forecasted'
+        contactEmails: []
+        contactGroups: [shared.outputs.opsActionGroupId]
+      }
+    }
+  }
+}

@@ -518,22 +518,30 @@ below — see the table-name footnote above before copying a query between the t
 
 Alert thresholds (from `docs/build-spec.md` § Phase 6 — Alert routing):
 
-| SLI | Alert fires when |
-| --- | --- |
-| Latency p95 | > 5 000 ms for 5 consecutive 1-min evaluation periods |
-| 5xx rate | > 5% over 10-min rolling window |
-| Daily cost | > 1 500 cents/day ($300 ÷ 30 × 1.5) |
+| SLI | Alert rule | Alert fires when | Status |
+| --- | --- | --- | --- |
+| First-token latency p95 | `pinwiz-alert-latency-p95` | `pinwiz.ai.first_token_ms` p95 > 5 000 ms in a 15-min window | Live (126 observations/30 days) |
+| 5xx rate | `pinwiz-alert-5xx-rate` | > 5% over 15-min rolling window | Live |
+| Daily AI cost | `pinwiz-alert-daily-cost` | `pinwiz.ai.cost_usd_cents` daily sum > 1 500 cents | **Inert** — NullTokenUsageReader emits 0; live guardrail is Azure Budget below |
+| Azure monthly budget | `pinwiz-budget-monthly` | Actual spend > 80%/100%, forecasted > 110% of $300/mo | **Live** — fires on real Azure billing data |
+| RAG dead letters | `pinwiz-alert-dead-letters` | > 50 dead letters in 1-h window | Live |
+| Availability | `pinwiz-alert-availability` | < 99.5% over 48-h rolling window | Live |
+| ACA job failure | `pinwiz-alert-aca-job-failure` | Any `pinwiz-job-*` job completed with `condition: Failed` | Live — enriched payload includes `SampleReason` |
 
-### Wizard answer latency (p50 / p95)
+### Wizard first-token latency (p50 / p95)
 
-Source: `customMetrics` where `name == "pinwiz.ai.duration_ms"` — the histogram emitted by `PinballWizardTelemetry.AiDurationMs` at the `IAiRouter` boundary.
+Source: `customMetrics` where `name == "pinwiz.ai.first_token_ms"` — the histogram emitted by
+`PinballWizardTelemetry.AiFirstTokenMs` at the streaming boundary in `AnswerStreamingAsync`.
+Live traffic uses the streaming path, which had 126 observations in 30 days. `pinwiz.ai.duration_ms`
+(full-answer wall-clock from `AnswerAsync`) is NOT deleted; it owns the full-answer SLO (p95 ≤ 15s,
+notify at 20 000 ms) once `AnswerStreamingAsync` emits it — see follow-up note at end of this section.
 
 ```kql
-// Wizard answer latency — p50 / p95 (1-h buckets, trailing 24 h)
-// Source: OTel histogram emitted by PinballWizardTelemetry.AiDurationMs
+// Wizard first-token latency — p50 / p95 (1-h buckets, trailing 24 h)
+// Source: OTel histogram emitted by PinballWizardTelemetry.AiFirstTokenMs
 customMetrics
 | where timestamp > ago(24h)
-| where name == "pinwiz.ai.duration_ms"
+| where name == "pinwiz.ai.first_token_ms"
 | summarize
     p50 = percentile(value, 50),
     p95 = percentile(value, 95)
@@ -541,7 +549,18 @@ customMetrics
 | order by timestamp asc
 ```
 
-Alert rule pins against `p95 > 5000` over a 5-minute evaluation window. Note that Application Insights receives histogram metrics as pre-aggregated percentile samples — `percentile(value, 95)` over the `customMetrics` table reflects the p95 of raw observations only when the OTLP exporter sends per-observation rows (the default for histograms under the Aspire OTLP pipeline). If the exporter is configured with explicit bucket boundaries, consult the `valueMax` column as a conservative upper bound.
+Alert rule `pinwiz-alert-latency-p95` pins against `p95 > 5000` over a 15-min evaluation window
+(build-spec.md SLO: first-token p95 ≤ 3s; notify at 5s). Note that Application Insights receives
+histogram metrics as pre-aggregated percentile samples — `percentile(value, 95)` over the
+`customMetrics` table reflects the p95 of raw observations only when the OTLP exporter sends
+per-observation rows (the default for histograms under the Aspire OTLP pipeline). If the exporter
+is configured with explicit bucket boundaries, consult the `valueMax` column as a conservative
+upper bound.
+
+**Follow-up:** `pinwiz.ai.duration_ms` (full-answer wall-clock) has zero observations because
+`AnswerStreamingAsync` does not yet emit it. Once instrumented, add a second alert rule
+`pinwiz-alert-full-answer-p95` at p95 > 20 000 ms. Do not add it before the metric is emitted —
+a dead rule is the exact defect this PR fixes on the latency path.
 
 ### 5xx error rate
 

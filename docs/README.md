@@ -30,10 +30,11 @@ The differentiator is source-cited, refuse-rather-than-fabricate answering. Foll
 4. [`ai-development-model.md`](ai-development-model.md) — the AI-authored, human-governed operating model
 
 ### 🛠️ Operator — running and defending the system
-1. [`runbooks/`](runbooks/) — incident response, cost anomaly, Cosmos restore, AI Search rebuild, secret rotation, source-site outage
-2. [`observability.md`](observability.md) — the OTel instrument catalogue and signal flow
-3. [`threat-model.md`](threat-model.md) — defense-in-depth trust boundaries
-4. [`local-development.md`](local-development.md) — a fully functional local stack
+1. [`alerting.md`](alerting.md) — the six deployed alert rules: thresholds, what they mean, what to do, and known gaps
+2. [`runbooks/`](runbooks/) — incident response, cost anomaly, Cosmos restore, AI Search rebuild, secret rotation, source-site outage, ACA job failure
+3. [`observability.md`](observability.md) — the OTel instrument catalogue and signal flow
+4. [`threat-model.md`](threat-model.md) — defense-in-depth trust boundaries
+5. [`local-development.md`](local-development.md) — a fully functional local stack
 
 ## Full index
 
@@ -44,6 +45,7 @@ The differentiator is source-cited, refuse-rather-than-fabricate answering. Foll
 | [`build-spec.md`](build-spec.md) | Comprehensive WHAT — phase by phase with exit criteria and retrospectives |
 | [`quality-spec.md`](quality-spec.md) | Comprehensive HOW — every quality gate across code, tests, review, docs, ops |
 | [`architecture-v2.md`](architecture-v2.md) | Forward-direction agent-orchestrated knowledge-layer design |
+| [`alerting.md`](alerting.md) | Six deployed alert rules — thresholds, meaning, operator action, known gaps, severity policy |
 | [`observability.md`](observability.md) | OTel instrument catalogue + telemetry signal flow |
 | [`threat-model.md`](threat-model.md) | STRIDE surfaces + defense-in-depth |
 | [`community-resources.md`](community-resources.md) | Outbound refusal-routing posture and destination plurality |

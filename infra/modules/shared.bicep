@@ -1890,10 +1890,20 @@ resource alertLatency 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview
   location: location
   tags: tags
   properties: {
-    displayName: 'PinballWizard — Wizard latency p95 > 5s'
-    description: 'First-token p95 exceeded 5 000 ms in a 5-min window. Investigate per runbook 01-incident-response.md.'
+    displayName: 'PinballWizard — Wizard first-token latency p95 > 5s'
+    // A2: Repointed from pinwiz.ai.duration_ms (full-answer, zero observations in 30 days —
+    // live traffic uses AnswerStreamingAsync, which does not emit duration_ms) to
+    // pinwiz.ai.first_token_ms, which had 126 observations over the same window.
+    // build-spec.md SLO: first-token p95 ≤ 3s; notify at p95 > 5 000 ms.
+    // pinwiz.ai.duration_ms is NOT deleted — it owns the full-answer SLO once
+    // AnswerStreamingAsync is instrumented. A second alert rule will be added at that time.
+    description: 'pinwiz.ai.first_token_ms p95 exceeded 5 000 ms in a 15-min window (build-spec.md §Phase 6 first-token SLO: p95 ≤ 3s, notify at 5s). Investigate per runbook 01-incident-response.md.'
     severity: 2
     enabled: true
+    // autoMitigate: true (default, explicit) — condition-based: alert resolves automatically
+    // when the next 15-min window's p95 drops back below 5 000 ms. Safe here because latency
+    // is a continuous measurement, not a one-shot event.
+    autoMitigate: true
     evaluationFrequency: 'PT5M'
     windowSize: 'PT15M'
     scopes: [appInsights.id]
@@ -1904,7 +1914,7 @@ resource alertLatency 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview
           // Single evaluation period: alert fires when p95 exceeds threshold in any
           // 15-min window. Multi-period evaluation requires a projected timestamp
           // column (bin(timestamp,...)) which changes the query shape significantly.
-          query: 'customMetrics | where name == "pinwiz.ai.duration_ms" | summarize p95=percentile(value, 95)'
+          query: 'customMetrics | where name == "pinwiz.ai.first_token_ms" | summarize p95=percentile(value, 95)'
           timeAggregation: 'Maximum'
           metricMeasureColumn: 'p95'
           operator: 'GreaterThan'
@@ -1931,6 +1941,10 @@ resource alert5xx 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview' = 
     description: '5xx requests to /api/wizard/* exceeded 5% over a 15-min window. Investigate per runbook 01-incident-response.md immediately.'
     severity: 1
     enabled: true
+    // autoMitigate: true (default, explicit) — condition-based: alert resolves automatically
+    // when the error rate drops back below 5% in the next 15-min evaluation window. Safe
+    // because error rate is a continuous derived metric, not a one-shot event.
+    autoMitigate: true
     evaluationFrequency: 'PT5M'
     windowSize: 'PT15M'
     scopes: [appInsights.id]
@@ -1961,9 +1975,19 @@ resource alertCost 'Microsoft.Insights/scheduledQueryRules@2023-03-15-preview' =
   tags: tags
   properties: {
     displayName: 'PinballWizard — Daily AI cost > $15'
-    description: 'Daily pinwiz.ai.cost_usd_cents exceeded 1 500 cents ($15/day = $300/mo × 1.5 safety factor). Investigate per runbook 02-cost-anomaly.md.'
+    // A1: THIS ALERT IS CURRENTLY INERT. pinwiz.ai.cost_usd_cents has had zero observations
+    // in 30+ days because ITokenUsageReader is wired to NullTokenUsageReader (cost stays at
+    // 0 until Microsoft Agent Framework exposes a stable Usage surface — issue #2688).
+    // The LIVE cost guardrail is the Azure Budget `pinwiz-budget-monthly` added to the
+    // subscription in main-shared.bicep (Microsoft.Consumption/budgets@2024-08-01), which
+    // notifies on actual Azure billing data at 80%, 100% actual and 110% forecasted of $300/mo.
+    // This rule remains deployed so it auto-activates once the token-usage reader is wired.
+    description: 'Daily pinwiz.ai.cost_usd_cents exceeded 1 500 cents ($15/day = $300/mo × 1.5 safety factor). CURRENTLY INERT — NullTokenUsageReader emits 0 cents until agent-framework issue #2688 ships. Live guardrail: Azure Budget pinwiz-budget-monthly (see main-shared.bicep). Will auto-activate when token-usage reader is wired. Investigate per runbook 02-cost-anomaly.md.'
     severity: 2
     enabled: true
+    // autoMitigate: true (default, explicit) — daily sum resets each 24h window;
+    // condition-based, alert resolves when the next day's sum is below threshold.
+    autoMitigate: true
     evaluationFrequency: 'PT1H'
     windowSize: 'P1D'
     scopes: [appInsights.id]
@@ -1997,6 +2021,10 @@ resource alertDeadLetters 'Microsoft.Insights/scheduledQueryRules@2023-03-15-pre
     description: 'pinwiz.rag.changefeed_dead_letter_total incremented > 50 in a 1-h window. Investigate per runbook 04-ai-search-rebuild.md triage section.'
     severity: 3
     enabled: true
+    // autoMitigate: true (default, explicit) — hourly sliding window: alert resolves
+    // automatically when the dead-letter rate drops back below 50/h. Condition-based;
+    // an ongoing degradation keeps the alert open without re-firing repeatedly.
+    autoMitigate: true
     evaluationFrequency: 'PT5M'
     windowSize: 'PT1H'
     scopes: [appInsights.id]
@@ -2030,6 +2058,10 @@ resource alertAvailability 'Microsoft.Insights/scheduledQueryRules@2023-03-15-pr
     description: 'Availability test success rate dropped below 99.5% over a 48-h rolling window. Azure Monitor log alert max window is 2880 min (48 h); the build-spec target is 7-day but this is the closest supported granularity. Investigate per runbook 01-incident-response.md immediately.'
     severity: 1
     enabled: true
+    // autoMitigate: true (default, explicit) — rolling 48-h window: alert resolves
+    // automatically when the availability rate climbs back above 99.5%. Condition-based;
+    // a sustained outage keeps the alert open continuously, which is the correct behaviour.
+    autoMitigate: true
     evaluationFrequency: 'PT1H'
     windowSize: 'PT2880M'
     scopes: [appInsights.id]
@@ -2087,33 +2119,68 @@ resource alertAcaJobFailure 'Microsoft.Insights/scheduledQueryRules@2023-03-15-p
   tags: tags
   properties: {
     displayName: 'PinballWizard — ACA Job failed'
-    description: 'A scheduled pinwiz-job-* Container App Job completed with condition Failed. The alert dimension names the job. Investigate via az containerapp job execution list -n <job>.'
+    // A3: Description updated — enriched KQL now surfaces SampleReason in the alert payload
+    // so the email body names the failure cause (e.g. "Yield guard fired for American Pinball:
+    // 0 links discovered, minimum is 1") without requiring a manual log query to triage.
+    // Runbook: docs/runbooks/07-aca-job-failure.md.
+    description: 'A scheduled pinwiz-job-* Container App Job completed with condition Failed. The alert dimension JobName_s names the job; SampleReason in the alert payload names the failure cause extracted from console logs. Investigate: az containerapp job execution list -n <JobName_s> -g rg-pinwiz-shared-dev.'
     severity: 2
     enabled: true
-    // Daily evaluation over a matching 1-day window, with autoMitigate OFF, gives
-    // exactly one email per failing night per job — which is the cadence the jobs
-    // themselves run at.
+    // Daily evaluation over a matching 1-day window gives exactly one email per
+    // failing night per job — the cadence the jobs themselves run at.
     //
-    // The inherited PT1H / PT2880M pairing was wrong for a nightly job in a way
-    // that matters: autoMitigate defaults to TRUE, so once the alert fired it
-    // stayed active and suppressed re-notification for as long as any failure
-    // remained in the 48-hour window. A job failing every night keeps the window
-    // permanently dirty, so you would get ONE email ever and then silence — for
-    // the linker that would have been a single mail covering 7 consecutive failed
-    // nights. Turning autoMitigate off while leaving the hourly frequency would
-    // have been worse in the other direction: 48 emails a day, per job.
+    // Previous pairing (PT1H / PT2880M) had two problems:
+    //   1. autoMitigate defaulted TRUE with a 48-h window → first failure kept the
+    //      window permanently dirty → single email ever, then silence. The linker
+    //      failed 7 consecutive nights with zero re-notification.
+    //   2. Scoped to one job (linker only) via ContainerAppName_s — that column
+    //      is EMPTY for ACA Jobs; JobName_s is the correct field.
     //
-    // Keeping windowSize equal to evaluationFrequency is what makes it
-    // exactly-once — an overlapping window would re-report the same failure on
-    // consecutive evaluations.
+    // P1D/P1D non-overlapping windows now make autoMitigate: true safe:
+    //   - Each evaluation covers exactly the previous 24 h with no overlap.
+    //   - A job failing on night N fires the alert for that window.
+    //   - If night N+1 the job succeeds, failCount=0 → condition not met →
+    //     the alert auto-resolves. Night N+2 failures re-fire cleanly.
+    //   - With autoMitigate: false (old setting), 53 alert instances accumulated
+    //     over 30 days in Fired/New state, creating portal noise without value.
+    //     Switching to true clears the backlog on next evaluation.
+    autoMitigate: true
     evaluationFrequency: 'P1D'
     windowSize: 'P1D'
-    autoMitigate: false
     scopes: [logAnalytics.id]
     criteria: {
       allOf: [
         {
-          query: 'ContainerAppSystemLogs_CL | where JobName_s startswith "pinwiz-job-" | where Log_s startswith "Saw completed job" | where Log_s contains "condition: Failed" | summarize failCount = count() by JobName_s'
+          // A3: Enriched query. Two tables joined by execution ID:
+          //   - ContainerAppSystemLogs_CL has the "Saw completed job ... condition: Failed"
+          //     sentinel (one line per execution), tagged with JobName_s.
+          //   - ContainerAppConsoleLogs_CL holds human-readable error messages (yield guard
+          //     fires, HTTP 429s, auth failures, etc.) tagged with ContainerGroupName_s
+          //     (format: <execution-id>-<pod-hash>).
+          // The join key is the execution ID, extracted from Log_s in the system table and
+          // from ContainerGroupName_s (stripped of the trailing pod-hash) in the console table.
+          // Verified 2026-08-23 against workspace 97c11e34 — returns SampleReason for all
+          // 7 distinct failing jobs over a 7-day window (stern-games: auth exception;
+          // ap: yield guard; jjp: 0 links/1 error; cgc: HTTP 404; kineticist-sync: HTTP 429).
+          query: '''
+            let execFailures = ContainerAppSystemLogs_CL
+                | where JobName_s startswith "pinwiz-job-"
+                | where Log_s startswith "Saw completed job"
+                | where Log_s contains "condition: Failed"
+                | extend ExecutionId = extract(@"Saw completed job: ([^,]+),", 1, Log_s)
+                | project TimeGenerated, JobName_s, ExecutionId;
+            let consoleSummary = ContainerAppConsoleLogs_CL
+                | where ContainerJobName_s startswith "pinwiz-job-"
+                | extend BaseExecId = extract(@"^(.+-[0-9]+)", 1, ContainerGroupName_s)
+                | where Log_s !startswith "info:" and Log_s !startswith "dbug:"
+                    and Log_s !startswith "trce:" and Log_s !startswith "warn:"
+                    and Log_s !startswith "fail:"
+                | where Log_s matches regex @"(?i)(guard fired|minimum is [0-9]|exception|error)"
+                | summarize SampleReason = take_any(Log_s) by BaseExecId;
+            execFailures
+            | join kind=leftouter consoleSummary on $left.ExecutionId == $right.BaseExecId
+            | summarize failCount = count(), SampleReason = take_any(SampleReason) by JobName_s
+          '''
           timeAggregation: 'Total'
           metricMeasureColumn: 'failCount'
           operator: 'GreaterThan'

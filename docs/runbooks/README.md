@@ -2,7 +2,7 @@
 
 Operational runbooks for PinballWizard / pinwiz.ai. Each file is self-contained — short enough to skim in under two minutes during an incident, detailed enough to execute without additional context.
 
-Read alongside [`docs/observability.md`](../observability.md) (metric and instrument inventory) and [`docs/build-spec.md`](../build-spec.md) § Phase 6 (the operability spec that defines the alert thresholds these runbooks respond to).
+Read alongside [`docs/alerting.md`](../alerting.md) (alert catalog — thresholds, meaning, known gaps) and [`docs/observability.md`](../observability.md) (metric and instrument inventory).
 
 ## Runbook index
 
@@ -14,6 +14,7 @@ Read alongside [`docs/observability.md`](../observability.md) (metric and instru
 | [`04-ai-search-rebuild.md`](04-ai-search-rebuild.md) | AI Search index corrupt, out of sync, or schema-breaking change | Dead-letter depth alarm, index schema migration, or DR drill |
 | [`05-secret-rotation.md`](05-secret-rotation.md) | Rotate AI keys, Cosmos keys, Cloudflare token, OPDB token | 90-day rotation cadence or key compromise |
 | [`06-source-site-outage.md`](06-source-site-outage.md) | Upstream scraper source returns 403/429/5xx or changes `robots.txt` | Source error rate spike or `robots.txt` change detected |
+| [`07-aca-job-failure.md`](07-aca-job-failure.md) | A scheduled `pinwiz-job-*` ACA Job completed with `condition: Failed` | `pinwiz-alert-aca-job-failure` fires |
 
 ## Freshness requirement
 
@@ -21,7 +22,7 @@ Each runbook carries a `Last walked:` date in its header. Runbooks older than 6 
 
 ## Pre-launch gate
 
-All six runbooks must exist and have a `Last walked:` date within 30 days of the public launch date. This is item 6 of the `guardrails.md` § Pre-public-launch gate and Phase 6 scope item 1.
+All seven runbooks (01–07) must exist and have a `Last walked:` date within 30 days of the public launch date. This is item 6 of the `guardrails.md` § Pre-public-launch gate and Phase 6 scope item 1.
 
 ## Existing operational runbooks
 
