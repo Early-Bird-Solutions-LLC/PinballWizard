@@ -1,7 +1,8 @@
 namespace PinballWizard.Application.Jobs;
 
 // Pure overdue evaluation for #856. Separated from ARM I/O so tests can
-// assert the never-ran / manual-only / gap-crossed cases without Azure.
+// assert the never-ran / new-job / manual-only / gap-crossed cases without
+// Azure.
 public static class JobScheduleWatchdog
 {
     // ACA CronJob-style scheduled execution names end in a numeric id
@@ -64,7 +65,16 @@ public static class JobScheduleWatchdog
         {
             byBare.TryGetValue(exp.BareJobName, out var obs);
             var last = obs?.LastScheduledSuccessUtc;
-            var elapsed = last is { } t
+            var created = obs?.JobCreatedUtc;
+
+            // The clock runs from the last scheduled success. A job with none
+            // runs from its creation, so a new job is not overdue before its
+            // first cron run has had MaxGap hours to happen. Creation never
+            // replaces a real success: a stale success stays stale. With
+            // neither (resource missing, or ARM gave no creation time), the
+            // job is overdue outright.
+            var clockStart = last ?? created;
+            var elapsed = clockStart is { } t
                 ? (nowUtc - t).TotalHours
                 : exp.MaxGapHours + 1;
 
@@ -75,7 +85,8 @@ public static class JobScheduleWatchdog
                     FullJobName: obs?.FullJobName,
                     MaxGapHours: exp.MaxGapHours,
                     ElapsedHours: elapsed,
-                    LastScheduledSuccessUtc: last));
+                    LastScheduledSuccessUtc: last,
+                    JobCreatedUtc: created));
             }
         }
 

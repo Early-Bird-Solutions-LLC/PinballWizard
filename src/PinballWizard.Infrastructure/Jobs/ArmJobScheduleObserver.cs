@@ -11,6 +11,8 @@ namespace PinballWizard.Infrastructure.Jobs;
 // Walks Microsoft.App/jobs in the resource group, matches bare expected
 // names, and takes the newest Succeeded execution whose name looks like
 // a CronJob-scheduled run (numeric suffix). Manual starts are ignored.
+// ARM lists only ~30 days of executions, so this is the recent view;
+// JobScheduleCheck merges it with the durable history store.
 internal sealed class ArmJobScheduleObserver : IJobScheduleObserver
 {
     // Cap how far back we page per job. Daily jobs need ~2; weekly ~2;
@@ -77,7 +79,8 @@ internal sealed class ArmJobScheduleObserver : IJobScheduleObserver
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var missing = expected
                 .Where(e => !observedBares.Contains(e.BareJobName))
-                .Select(e => new JobScheduleObservation(e.BareJobName, FullJobName: null, LastScheduledSuccessUtc: null));
+                .Select(e => new JobScheduleObservation(
+                    e.BareJobName, FullJobName: null, LastScheduledSuccessUtc: null, JobCreatedUtc: null));
 
             _logger.LogDebug(
                 "Schedule observer scanned {JobCount} matching ACA jobs in {ResourceGroup}; {MissingCount} expected names absent.",
@@ -134,6 +137,9 @@ internal sealed class ArmJobScheduleObserver : IJobScheduleObserver
             break;
         }
 
-        return new JobScheduleObservation(bare, fullName, lastSuccess);
+        // ARM systemData.createdAt is stable across Deployment Stack redeploys
+        // (verified live 2026-11-29: linker created 2026-05-25, last modified
+        // 2026-11-23), so it marks when the schedule clock could first start.
+        return new JobScheduleObservation(bare, fullName, lastSuccess, job.Data.SystemData?.CreatedOn);
     }
 }
