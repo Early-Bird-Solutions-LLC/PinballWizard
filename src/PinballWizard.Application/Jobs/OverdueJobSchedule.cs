@@ -5,4 +5,5 @@ public sealed record OverdueJobSchedule(
     string? FullJobName,
     int MaxGapHours,
     double ElapsedHours,
-    DateTimeOffset? LastScheduledSuccessUtc);
+    DateTimeOffset? LastScheduledSuccessUtc,
+    DateTimeOffset? JobCreatedUtc);

@@ -129,8 +129,9 @@ public sealed class CosmosOptionsTests
         // (Change Feed lease container for the second consumer, /id).
         // Scrape-run history 5a: adds scrape_runs (per-run history, /source_id).
         // Ops Triage ADR-0064: adds ops_triage_runs (alert triage history, /alert_day).
+        // Schedule watchdog ADR-0068 amendment: adds job_schedule_history (/job_name).
         var options = new CosmosOptions();
-        Assert.Equal(16, options.Containers.Count);
+        Assert.Equal(17, options.Containers.Count);
 
         var settings = Assert.Single(options.Containers, c => c.Name == "admin_settings");
         Assert.Equal("/key", settings.PartitionKeyPath);
@@ -150,6 +151,11 @@ public sealed class CosmosOptionsTests
         Assert.Equal("/alert_day", triage.PartitionKeyPath);
         Assert.Null(triage.DefaultTtlSeconds);  // admin history retained; AGENT-07 TTL is app-layer if needed
         Assert.NotNull(triage.IndexingPolicy);  // selective index (alert_day + status + created_at_utc)
+
+        var history = Assert.Single(options.Containers, c => c.Name == "job_schedule_history");
+        Assert.Equal("/job_name", history.PartitionKeyPath);
+        Assert.Null(history.DefaultTtlSeconds); // expiry would recreate the ARM-retention gap this container closes
+        Assert.Null(history.IndexingPolicy);    // point reads only, one row per scheduled job
     }
 
     [Fact]

@@ -165,7 +165,7 @@ var corpusCoverageOption = new Option<bool>("--corpus-coverage")
 
 var checkJobSchedulesOption = new Option<bool>("--check-job-schedules")
 {
-    Description = "Dead-man's-switch for ACA job schedules (#856 / ADR-0068): lists expected pinwiz-job-* cadences, reads last successful *scheduled* execution via ARM, and exits non-zero when any job exceeds its MaxGapHours. Manual starts do not reset the clock. Requires Cosmos:AccountResourceId (sub/RG) and Container Apps Jobs Operator on the resolved identity."
+    Description = "Dead-man's-switch for ACA job schedules (#856 / ADR-0068): lists expected pinwiz-job-* cadences, reads last successful *scheduled* execution via ARM, carries it forward in the Cosmos job_schedule_history container (ARM keeps only ~30 days), and exits 3 when any job exceeds its MaxGapHours (a job with no scheduled success is measured from its creation). Manual starts do not reset the clock. Exits 2 on an ARM or store failure. Requires Cosmos:AccountResourceId (sub/RG), Cosmos:AccountEndpoint, Container Apps Jobs Operator and Cosmos data-plane access on the resolved identity; --ensure-cosmos-containers creates the container."
 };
 
 var probeRetrievalOption = new Option<string?>("--probe-retrieval")
@@ -1095,17 +1095,20 @@ rootCommand.SetAction(async (ParseResult parseResult, CancellationToken cancella
     }
 
     // Handle --check-job-schedules (#856 / ADR-0068). ARM-backed dead-man's
-    // switch: overdue scheduled jobs → exit 3 so pinwiz-alert-aca-job-failure
-    // (or the ACA job Failed condition) surfaces silence as health.
+    // switch with a durable history store: overdue scheduled jobs → exit 3 so
+    // pinwiz-alert-aca-job-failure (or the ACA job Failed condition) surfaces
+    // silence as health. ARM or store failure → exit 2.
     if (checkJobSchedules)
     {
-        var observer = host.Services.GetService<IJobScheduleObserver>();
-        if (observer is null)
+        var check = host.Services.GetService<JobScheduleCheck>();
+        if (check is null)
         {
             Console.Error.WriteLine(
                 "--check-job-schedules requires Cosmos:AccountResourceId so the " +
-                "CLI can resolve subscription + resource group for ARM. " +
-                "Set it alongside Cosmos:AccountEndpoint (Managed Identity).");
+                "CLI can resolve subscription + resource group for ARM, and " +
+                "Cosmos:AccountEndpoint (Managed Identity) for the job_schedule_history " +
+                "store. The identity needs Container Apps Jobs read access at RG scope " +
+                "and Cosmos data-plane access; --ensure-cosmos-containers creates the container.");
             Environment.ExitCode = 2;
             return;
         }
@@ -1113,22 +1116,24 @@ rootCommand.SetAction(async (ParseResult parseResult, CancellationToken cancella
         try
         {
             var expected = ExpectedJobSchedules.All;
-            var observations = await observer.ObserveAsync(expected, cancellationToken).ConfigureAwait(false);
-            var now = DateTimeOffset.UtcNow;
-            var overdue = JobScheduleWatchdog.FindOverdue(expected, observations, now);
+            var result = await check.RunAsync(expected, cancellationToken).ConfigureAwait(false);
+            var overdue = result.Overdue;
 
             Console.WriteLine(
-                $"Job schedule check: {expected.Count} expected cadences; {overdue.Count} overdue at {now:O}.");
+                $"Job schedule check: {expected.Count} expected cadences; {overdue.Count} overdue at {result.CheckedAtUtc:O}.");
 
             foreach (var o in overdue.OrderBy(x => x.BareJobName, StringComparer.Ordinal))
             {
                 var last = o.LastScheduledSuccessUtc is { } t
                     ? t.ToString("O", CultureInfo.InvariantCulture)
                     : "never";
+                var created = o.JobCreatedUtc is { } c
+                    ? c.ToString("O", CultureInfo.InvariantCulture)
+                    : "unknown";
                 var full = o.FullJobName ?? "(resource missing)";
                 Console.WriteLine(
                     $"  OVERDUE: {o.BareJobName} ({full}) lastScheduledSuccess={last} " +
-                    $"elapsedH={o.ElapsedHours:F1} maxGapH={o.MaxGapHours}");
+                    $"jobCreated={created} elapsedH={o.ElapsedHours:F1} maxGapH={o.MaxGapHours}");
             }
 
             if (overdue.Count > 0)
@@ -1137,6 +1142,11 @@ rootCommand.SetAction(async (ParseResult parseResult, CancellationToken cancella
         catch (ArmJobAdminException ex)
         {
             Console.Error.WriteLine($"--check-job-schedules ARM failure: {ex.Message}");
+            Environment.ExitCode = 2;
+        }
+        catch (JobScheduleHistoryException ex)
+        {
+            Console.Error.WriteLine($"--check-job-schedules history store failure: {ex.Message}");
             Environment.ExitCode = 2;
         }
 

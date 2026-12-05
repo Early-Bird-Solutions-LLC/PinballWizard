@@ -231,6 +231,16 @@ public static class ServiceCollectionExtensions
                 sp.GetRequiredService<ILogger<CosmosTriageRunRepository>>());
         });
 
+        // Schedule watchdog history (ADR-0068 amendment) — carries each job's
+        // last scheduled success past ARM's ~30-day execution retention.
+        services.AddSingleton<PinballWizard.Application.Jobs.IJobScheduleHistoryStore>(sp =>
+        {
+            var container = ResolveContainer(sp, "job_schedule_history");
+            return new CosmosJobScheduleHistoryStore(container,
+                sp.GetRequiredService<ILogger<CosmosJobScheduleHistoryStore>>(),
+                sp.GetService<TimeProvider>());
+        });
+
         // Registered HERE (not in the Application Ai extensions) on
         // purpose: IRuntimeSettings requires the repository above, which
         // only exists on Cosmos-wired hosts. Hosts without Cosmos resolve

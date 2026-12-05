@@ -10,7 +10,7 @@ namespace PinballWizard.Application.Jobs;
 // MaxGapHours:
 //   Daily   25  — 24 h cadence + 1 h jitter
 //   Weekly 192  — 7 d + 1 d grace
-//   Monthly 768 — 31 d + 1 d grace (ARM history, not Log Analytics window)
+//   Monthly 768 — 31 d + 1 d grace (ARM history + durable store, not Log Analytics window)
 public static class ExpectedJobSchedules
 {
     public const int DailyMaxGapHours = 25;
@@ -42,8 +42,10 @@ public static class ExpectedJobSchedules
         new("pinwiz-job-pb-docs", WeeklyMaxGapHours),
         new("pinwiz-job-pb-freshdesk", WeeklyMaxGapHours),
 
-        // Monthly (included because the watchdog reads ARM execution history,
-        // which is not clamped by Azure Monitor's 48 h log-alert window).
+        // Monthly (coverable because the watchdog is not bound by Azure Monitor's
+        // 48 h log-alert window). ARM keeps only ~30 days of executions, less
+        // than this gap; JobScheduleCheck carries the last success forward in
+        // the job_schedule_history store so it survives ARM's retention.
         new("pinwiz-job-barrelsoffun", MonthlyMaxGapHours),
     ];
 }

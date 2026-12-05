@@ -14,7 +14,7 @@ namespace PinballWizard.Infrastructure.Jobs;
 // DI registration for the ARM-backed jobs admin service.
 public static class ServiceCollectionExtensions
 {
-    // Registers IJobAdminService + IJobScheduleObserver (#856 / ADR-0068).
+    // Registers IJobAdminService + IJobScheduleObserver + JobScheduleCheck (#856 / ADR-0068).
     // Auth: uses the shared TokenCredential singleton (DefaultAzureCredential) already registered
     // by AddCosmosPersistence — same as ArmCosmosProvisioner.
     // Sub + RG are parsed from Cosmos:AccountResourceId to avoid requiring two additional
@@ -72,6 +72,16 @@ public static class ServiceCollectionExtensions
 
             return new ArmJobScheduleObserver(armClient, subscriptionId, resourceGroupName, logger);
         });
+
+        // One --check-job-schedules pass: ARM observation merged with the durable
+        // history store (IJobScheduleHistoryStore, registered by AddCosmosPersistence,
+        // which runs first) so ARM's ~30-day execution retention cannot hide a
+        // monthly job's last success.
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton(sp => new JobScheduleCheck(
+            sp.GetRequiredService<IJobScheduleObserver>(),
+            sp.GetRequiredService<IJobScheduleHistoryStore>(),
+            sp.GetRequiredService<TimeProvider>()));
 
         return true;
     }
