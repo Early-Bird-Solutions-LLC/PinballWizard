@@ -119,8 +119,9 @@ internal sealed class CosmosJobScheduleHistoryStore
             : $"{(int)ex.StatusCode}/{ex.SubStatusCode}.";
 
     // CosmosMetricsHelper already logs non-404 CosmosExceptions and malformed rows
-    // at Error. It skips 404s and never sees the SDK's timeout exception, so those
-    // two are logged here; otherwise their only record would be the CLI's stderr.
+    // at Error. It skips 404s and does not catch the SDK's timeout exception (a
+    // CosmosOperationCanceledException, not a CosmosException), so those two are
+    // logged here; otherwise their only record would be the CLI's stderr.
     private JobScheduleHistoryException Fail(string operation, string bareJobName, Exception ex, string reason)
     {
         var loggedByMetricsHelper =

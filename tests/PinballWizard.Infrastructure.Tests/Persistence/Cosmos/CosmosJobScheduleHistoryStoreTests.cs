@@ -167,6 +167,24 @@ public sealed class CosmosJobScheduleHistoryStoreTests
             _store.RecordLastScheduledSuccessAsync(Job, DateTimeOffset.UnixEpoch, CancellationToken.None));
 
         Assert.Contains("--ensure-cosmos-containers", ex.Message, StringComparison.Ordinal);
+        // The metrics helper skips 404s, so the store's own log is the only one.
+        Assert.Equal(1, _logger.ErrorCount);
+    }
+
+    [Fact]
+    public async Task RecordLastScheduledSuccessAsync_Forbidden_FailsAndLogsOnce()
+    {
+        _container
+            .UpsertItemAsync(
+                Arg.Any<JobScheduleHistoryCosmosRecord>(),
+                Arg.Any<PartitionKey?>(), Arg.Any<ItemRequestOptions>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new CosmosException("forbidden", HttpStatusCode.Forbidden, 5301, "x", 0));
+
+        await Assert.ThrowsAsync<JobScheduleHistoryException>(() =>
+            _store.RecordLastScheduledSuccessAsync(Job, DateTimeOffset.UnixEpoch, CancellationToken.None));
+
+        // Logged once, by the metrics helper with Cosmos diagnostics; not again by the store.
+        Assert.Equal(1, _logger.ErrorCount);
     }
 
     [Fact]
