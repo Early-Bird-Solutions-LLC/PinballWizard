@@ -1,7 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.Azure.Cosmos;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using PinballWizard.Application.Jobs;
@@ -20,6 +20,7 @@ public sealed class CosmosJobScheduleHistoryStoreTests
     private static readonly DateTimeOffset Now = new(2026, 12, 5, 8, 0, 0, TimeSpan.Zero);
 
     private readonly Container _container = Substitute.For<Container>();
+    private readonly CapturingLogger _logger = new();
     private readonly CosmosJobScheduleHistoryStore _store;
 
     public CosmosJobScheduleHistoryStoreTests()
@@ -27,7 +28,7 @@ public sealed class CosmosJobScheduleHistoryStoreTests
         _container.Id.Returns("job_schedule_history");
         _store = new CosmosJobScheduleHistoryStore(
             _container,
-            NullLogger<CosmosJobScheduleHistoryStore>.Instance,
+            _logger,
             new FixedTimeProvider(Now));
     }
 
@@ -70,6 +71,8 @@ public sealed class CosmosJobScheduleHistoryStoreTests
 
         Assert.Contains("job_schedule_history", ex.Message, StringComparison.Ordinal);
         Assert.Contains("--ensure-cosmos-containers", ex.Message, StringComparison.Ordinal);
+        // The metrics helper skips 404s, so the store's own log is the only one.
+        Assert.Equal(1, _logger.ErrorCount);
     }
 
     [Fact]
@@ -79,6 +82,8 @@ public sealed class CosmosJobScheduleHistoryStoreTests
 
         await Assert.ThrowsAsync<JobScheduleHistoryException>(() =>
             _store.GetLastScheduledSuccessAsync(Job, CancellationToken.None));
+        // Logged once, by the metrics helper with Cosmos diagnostics; not again by the store.
+        Assert.Equal(1, _logger.ErrorCount);
     }
 
     // A corrupt row must fail the check with a reason (exit 2), not escape the
@@ -96,6 +101,7 @@ public sealed class CosmosJobScheduleHistoryStoreTests
 
         Assert.Contains("malformed", ex.Message, StringComparison.Ordinal);
         Assert.IsType<JsonException>(ex.InnerException);
+        Assert.Equal(1, _logger.ErrorCount);
     }
 
     // The SDK reports its own request timeout as CosmosOperationCanceledException,
@@ -110,6 +116,7 @@ public sealed class CosmosJobScheduleHistoryStoreTests
             _store.GetLastScheduledSuccessAsync(Job, CancellationToken.None));
 
         Assert.Contains("timed out", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(1, _logger.ErrorCount);
     }
 
     [Fact]
@@ -162,6 +169,23 @@ public sealed class CosmosJobScheduleHistoryStoreTests
         Assert.Contains("--ensure-cosmos-containers", ex.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task RecordLastScheduledSuccessAsync_CosmosTimeout_FailsAsHistoryError()
+    {
+        _container
+            .UpsertItemAsync(
+                Arg.Any<JobScheduleHistoryCosmosRecord>(),
+                Arg.Any<PartitionKey?>(), Arg.Any<ItemRequestOptions>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new CosmosOperationCanceledException(
+                new OperationCanceledException("request timeout"), Substitute.For<CosmosDiagnostics>()));
+
+        var ex = await Assert.ThrowsAsync<JobScheduleHistoryException>(() =>
+            _store.RecordLastScheduledSuccessAsync(Job, DateTimeOffset.UnixEpoch, CancellationToken.None));
+
+        Assert.Contains("timed out", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(1, _logger.ErrorCount);
+    }
+
     private void SetupReadThrowsTimeout() =>
         _container
             .ReadItemAsync<JobScheduleHistoryCosmosRecord>(
@@ -174,6 +198,23 @@ public sealed class CosmosJobScheduleHistoryStoreTests
             .ReadItemAsync<JobScheduleHistoryCosmosRecord>(
                 Job, new PartitionKey(Job), Arg.Any<ItemRequestOptions>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(ex);
+
+    private sealed class CapturingLogger : ILogger<CosmosJobScheduleHistoryStore>
+    {
+        public int ErrorCount { get; private set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Error)
+                ErrorCount++;
+        }
+    }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {

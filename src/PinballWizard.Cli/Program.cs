@@ -165,7 +165,7 @@ var corpusCoverageOption = new Option<bool>("--corpus-coverage")
 
 var checkJobSchedulesOption = new Option<bool>("--check-job-schedules")
 {
-    Description = "Dead-man's-switch for ACA job schedules (#856 / ADR-0068): lists expected pinwiz-job-* cadences, reads last successful *scheduled* execution via ARM, and exits non-zero when any job exceeds its MaxGapHours. Manual starts do not reset the clock. Requires Cosmos:AccountResourceId (sub/RG) and Container Apps Jobs Operator on the resolved identity."
+    Description = "Dead-man's-switch for ACA job schedules (#856 / ADR-0068): lists expected pinwiz-job-* cadences, reads last successful *scheduled* execution via ARM, carries it forward in the Cosmos job_schedule_history container (ARM keeps only ~30 days), and exits 3 when any job exceeds its MaxGapHours (a job with no scheduled success is measured from its creation). Manual starts do not reset the clock. Exits 2 on an ARM or store failure. Requires Cosmos:AccountResourceId (sub/RG), Cosmos:AccountEndpoint, Container Apps Jobs Operator and Cosmos data-plane access on the resolved identity; --ensure-cosmos-containers creates the container."
 };
 
 var probeRetrievalOption = new Option<string?>("--probe-retrieval")

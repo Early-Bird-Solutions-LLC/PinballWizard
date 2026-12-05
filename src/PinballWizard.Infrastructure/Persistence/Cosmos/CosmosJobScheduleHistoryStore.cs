@@ -118,13 +118,20 @@ internal sealed class CosmosJobScheduleHistoryStore
               "after each shared deploy)."
             : $"{(int)ex.StatusCode}/{ex.SubStatusCode}.";
 
-    // Logged here as well as returned: for 404s CosmosMetricsHelper skips its
-    // diagnostic log, so without this the only record would be the CLI's stderr.
+    // CosmosMetricsHelper already logs non-404 CosmosExceptions and malformed rows
+    // at Error. It skips 404s and never sees the SDK's timeout exception, so those
+    // two are logged here; otherwise their only record would be the CLI's stderr.
     private JobScheduleHistoryException Fail(string operation, string bareJobName, Exception ex, string reason)
     {
-        Logger.LogError(ex,
-            "Schedule history {Operation} failed for {JobName} in container {Container}: {Reason}",
-            operation, bareJobName, Container.Id, reason);
+        var loggedByMetricsHelper =
+            ex is JsonException or CosmosException { StatusCode: not HttpStatusCode.NotFound };
+
+        if (!loggedByMetricsHelper)
+        {
+            Logger.LogError(ex,
+                "Schedule history {Operation} failed for {JobName} in container {Container}: {Reason}",
+                operation, bareJobName, Container.Id, reason);
+        }
 
         return new JobScheduleHistoryException(
             $"Could not {operation} schedule history for {bareJobName}: {reason}", ex);

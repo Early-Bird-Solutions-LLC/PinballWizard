@@ -184,6 +184,32 @@ public sealed class JobScheduleCheckTests
         Assert.Equal("store down", ex.Message);
     }
 
+    // A failed write must fail the check too: the store would otherwise stop
+    // advancing while every run still reported healthy from ARM.
+    [Fact]
+    public async Task RunAsync_StoreWriteFailure_FailsTheCheck()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 8, 0, 0, TimeSpan.Zero);
+        var expected = new[]
+        {
+            new ExpectedJobSchedule("pinwiz-job-linker", 25),
+            new ExpectedJobSchedule("pinwiz-job-ap", 25),
+        };
+        var observer = new FakeObserver(
+            Observation("pinwiz-job-linker", armSuccess: now.AddHours(-6)),
+            Observation("pinwiz-job-ap", armSuccess: now.AddHours(-2)));
+        var store = new FakeHistoryStore(("pinwiz-job-linker", now.AddHours(-30)))
+        {
+            FailWritesWith = new JobScheduleHistoryException("write failed"),
+        };
+
+        var ex = await Assert.ThrowsAsync<JobScheduleHistoryException>(() =>
+            new JobScheduleCheck(observer, store, new FixedTimeProvider(now))
+                .RunAsync(expected, CancellationToken.None));
+
+        Assert.Equal("write failed", ex.Message);
+    }
+
     private static JobScheduleObservation Observation(string bare, DateTimeOffset? armSuccess) =>
         new(bare, bare + "-buutj", armSuccess, JobCreatedUtc: LongAgo);
 
@@ -209,6 +235,8 @@ public sealed class JobScheduleCheckTests
 
         public JobScheduleHistoryException? FailWith { get; init; }
 
+        public JobScheduleHistoryException? FailWritesWith { get; init; }
+
         public Task<DateTimeOffset?> GetLastScheduledSuccessAsync(string bareJobName, CancellationToken cancellationToken)
         {
             if (FailWith is not null)
@@ -222,8 +250,8 @@ public sealed class JobScheduleCheckTests
             DateTimeOffset lastScheduledSuccessUtc,
             CancellationToken cancellationToken)
         {
-            if (FailWith is not null)
-                throw FailWith;
+            if ((FailWith ?? FailWritesWith) is { } failure)
+                throw failure;
 
             Rows[bareJobName] = lastScheduledSuccessUtc;
             Writes.Add((bareJobName, lastScheduledSuccessUtc));
