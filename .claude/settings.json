@@ -28,5 +28,11 @@
         ]
       }
     ]
+  },
+  "enabledPlugins": {
+    "earlybird-tools@jk-earlybird": true,
+    "core-tools@jk-core": true,
+    "aps-tools@aps": false,
+    "aps-standards@aps": false
   }
 }
