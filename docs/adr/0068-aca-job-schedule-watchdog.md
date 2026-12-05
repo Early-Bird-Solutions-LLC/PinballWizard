@@ -85,16 +85,22 @@ monthly job can age out before the gap it is checked against — the last day of
    container `job_schedule_history` (`/job_name`, one row per job, no TTL).
    `JobScheduleCheck` takes the later of ARM and the store, and writes ARM successes
    newer than the store back. Missing ACA resources are evaluated without the store, so
-   a deleted job still alerts on the next run.
+   a deleted job still alerts on the next run. A stored success older than the job's
+   creation belongs to an earlier resource of the same name and is ignored, so a
+   deleted-and-re-created job is measured from its re-creation (decision 1).
 3. **Store failures fail the check** (exit 2), per the "fallbacks must not hide
-   failures" invariant. A missing container (404 substatus 1003) reports the
-   `--ensure-cosmos-containers` remediation instead of reading as an empty history.
+   failures" invariant: Cosmos errors, a malformed stored row and a Cosmos request
+   timeout alike, each logged with the job and reason. A missing container (404
+   substatus 1003) reports the `--ensure-cosmos-containers` remediation instead of
+   reading as an empty history.
 
-Manual successes still do not reset the clock (decision 3 above is unchanged).
+Manual successes still do not reset the clock: the original Decision 3 (numeric
+execution suffixes are scheduled, alphanumeric are manual) is unchanged.
 
 ### Consequences
 
-- New scheduled jobs stay quiet until they have had `MaxGapHours` to run.
+- New scheduled jobs, and jobs deleted and re-created under the same name, stay quiet
+  until they have had `MaxGapHours` to run.
 - Monthly coverage no longer depends on ARM retention, provided the watchdog runs at
   least once while ARM still lists each monthly success (it runs daily).
 - `job_schedule_history` must exist before the amended watchdog image first runs.

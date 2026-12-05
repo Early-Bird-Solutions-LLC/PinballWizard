@@ -36,8 +36,85 @@ public sealed class JobScheduleCheckTests
         Assert.Equal(now, result.CheckedAtUtc);
     }
 
+    // The store fails safe: carrying a success forward never makes a stale one fresh.
     [Fact]
-    public async Task RunAsync_RecordsOnlySuccessesNewerThanTheStore()
+    public async Task RunAsync_StoredSuccessPastGap_IsOverdueWithStoredInstant()
+    {
+        var now = new DateTimeOffset(2026, 12, 31, 8, 0, 0, TimeSpan.Zero);
+        var stale = now.AddHours(-800);
+        var expected = new[]
+        {
+            new ExpectedJobSchedule("pinwiz-job-barrelsoffun", ExpectedJobSchedules.MonthlyMaxGapHours),
+            new ExpectedJobSchedule("pinwiz-job-linker", ExpectedJobSchedules.DailyMaxGapHours),
+        };
+        var observer = new FakeObserver(
+            Observation("pinwiz-job-barrelsoffun", armSuccess: null),
+            Observation("pinwiz-job-linker", armSuccess: now.AddHours(-6)));
+        var store = new FakeHistoryStore(("pinwiz-job-barrelsoffun", stale));
+
+        var result = await new JobScheduleCheck(observer, store, new FixedTimeProvider(now))
+            .RunAsync(expected, CancellationToken.None);
+
+        var row = Assert.Single(result.Overdue);
+        Assert.Equal("pinwiz-job-barrelsoffun", row.BareJobName);
+        Assert.Equal(stale, row.LastScheduledSuccessUtc);
+        Assert.Equal(800, row.ElapsedHours, precision: 0);
+    }
+
+    // ARM can list an older success than the store holds (the observer scans at most
+    // 40 executions). The later instant wins and the store is not rolled back.
+    [Fact]
+    public async Task RunAsync_ArmOlderThanStore_UsesStoreAndWritesNothing()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 8, 0, 0, TimeSpan.Zero);
+        var expected = new[]
+        {
+            new ExpectedJobSchedule("pinwiz-job-ap", 25),
+            new ExpectedJobSchedule("pinwiz-job-linker", 25),
+        };
+        var observer = new FakeObserver(
+            Observation("pinwiz-job-ap", armSuccess: now.AddHours(-50)),
+            Observation("pinwiz-job-linker", armSuccess: now.AddHours(-40)));
+        var store = new FakeHistoryStore(
+            ("pinwiz-job-ap", now.AddHours(-10)),
+            ("pinwiz-job-linker", now.AddHours(-12)));
+
+        var result = await new JobScheduleCheck(observer, store, new FixedTimeProvider(now))
+            .RunAsync(expected, CancellationToken.None);
+
+        Assert.Empty(result.Overdue);
+        Assert.Empty(store.Writes);
+    }
+
+    // A job deleted and re-created under the same name: ARM lists no executions for
+    // the new resource, and the store still holds the old resource's last success.
+    // The new resource has not yet had MaxGap hours to run, so it is not overdue.
+    [Fact]
+    public async Task RunAsync_StoredSuccessOlderThanJobCreation_MeasuresFromCreation()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 8, 0, 0, TimeSpan.Zero);
+        var recreated = now.AddHours(-48);
+        var expected = new[]
+        {
+            new ExpectedJobSchedule("pinwiz-job-cgc", 192),
+            new ExpectedJobSchedule("pinwiz-job-opdb", 192),
+        };
+        var observer = new FakeObserver(
+            new JobScheduleObservation("pinwiz-job-cgc", "pinwiz-job-cgc-buutj", null, JobCreatedUtc: recreated),
+            new JobScheduleObservation("pinwiz-job-opdb", "pinwiz-job-opdb-buutj", null, JobCreatedUtc: now.AddHours(-300)));
+        var store = new FakeHistoryStore(
+            ("pinwiz-job-cgc", now.AddHours(-400)),     // before re-creation: ignored
+            ("pinwiz-job-opdb", now.AddHours(-24)));    // after creation (300 h ago): still counts
+
+        var result = await new JobScheduleCheck(observer, store, new FixedTimeProvider(now))
+            .RunAsync(expected, CancellationToken.None);
+
+        Assert.Empty(result.Overdue);
+        Assert.Empty(store.Writes);
+    }
+
+    [Fact]
+    public async Task RunAsync_MixedArmAndStoreHistory_WritesOnlyAdvancedSuccesses()
     {
         var now = new DateTimeOffset(2026, 11, 29, 8, 0, 0, TimeSpan.Zero);
         var expected = new[]

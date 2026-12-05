@@ -10,7 +10,8 @@ namespace PinballWizard.Application.Jobs;
 // keeps advancing while ARM still lists them.
 //
 // A job whose ACA resource is missing is evaluated without the store: the
-// resource is gone, and a stored success must not delay that alert.
+// resource is gone, and a stored success must not delay that alert. For the
+// same reason a stored success older than the current resource is ignored.
 //
 // Store failures propagate. A configured dependency that fails must fail the
 // check rather than quietly degrade it to ARM-only.
@@ -55,6 +56,13 @@ public sealed class JobScheduleCheck
                 .GetLastScheduledSuccessAsync(obs.BareJobName, cancellationToken)
                 .ConfigureAwait(false);
 
+            // A stored success older than the job's creation belongs to an earlier
+            // resource of the same name (deleted and re-created). Like a missing
+            // resource's row, it says nothing about the current one, whose clock
+            // starts at its creation.
+            if (stored is { } s && obs.JobCreatedUtc is { } created && s < created)
+                stored = null;
+
             if (obs.LastScheduledSuccessUtc is { } fromArm && (stored is null || fromArm > stored))
             {
                 await _history
@@ -74,7 +82,3 @@ public sealed class JobScheduleCheck
         return new JobScheduleCheckResult(now, JobScheduleWatchdog.FindOverdue(expected, effective, now));
     }
 }
-
-public sealed record JobScheduleCheckResult(
-    DateTimeOffset CheckedAtUtc,
-    IReadOnlyList<OverdueJobSchedule> Overdue);

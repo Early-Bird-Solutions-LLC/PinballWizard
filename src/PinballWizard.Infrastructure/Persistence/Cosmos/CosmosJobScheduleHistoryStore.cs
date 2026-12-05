@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.Logging;
 using PinballWizard.Application.Jobs;
@@ -13,10 +14,19 @@ namespace PinballWizard.Infrastructure.Persistence.Cosmos;
 // make an un-provisioned container look like an empty history, so the
 // watchdog would run ARM-only without saying so. A missing container fails
 // the check with the remediation instead.
+//
+// Every store failure surfaces as JobScheduleHistoryException, which the CLI
+// maps to exit 2 with the reason: Cosmos errors, a malformed stored row, and
+// a Cosmos request timeout alike. Only cancellation by the caller propagates
+// as cancellation.
 internal sealed class CosmosJobScheduleHistoryStore
     : CosmosRepository<JobScheduleHistoryCosmosRecord>, IJobScheduleHistoryStore
 {
-    // https://learn.microsoft.com/azure/cosmos-db/container-copy#known-and-common-issues
+    // 404 substatus 1003 is "Owner resource does not exist": the container (or
+    // database) the item would live in is missing. The substatus value is shown in
+    // https://learn.microsoft.com/azure/cosmos-db/container-copy#known-and-common-issues;
+    // the parent-resource-deleted cause of a 404 is described in
+    // https://learn.microsoft.com/azure/cosmos-db/troubleshoot-not-found.
     private const int OwnerResourceDoesNotExistSubStatus = 1003;
 
     private readonly TimeProvider _timeProvider;
@@ -60,7 +70,15 @@ internal sealed class CosmosJobScheduleHistoryStore
         }
         catch (CosmosException ex)
         {
-            throw Wrap("read", bareJobName, ex);
+            throw Fail("read", bareJobName, ex, Describe(ex));
+        }
+        catch (JsonException ex)
+        {
+            throw Fail("read", bareJobName, ex, "the stored row is malformed.");
+        }
+        catch (CosmosOperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw Fail("read", bareJobName, ex, "the Cosmos request timed out.");
         }
     }
 
@@ -85,20 +103,30 @@ internal sealed class CosmosJobScheduleHistoryStore
         }
         catch (CosmosException ex)
         {
-            throw Wrap("write", bareJobName, ex);
+            throw Fail("write", bareJobName, ex, Describe(ex));
+        }
+        catch (CosmosOperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw Fail("write", bareJobName, ex, "the Cosmos request timed out.");
         }
     }
 
-    private JobScheduleHistoryException Wrap(string operation, string bareJobName, CosmosException ex)
+    private string Describe(CosmosException ex) =>
+        ex.StatusCode == HttpStatusCode.NotFound
+            ? $"{(int)ex.StatusCode}/{ex.SubStatusCode}. Container '{Container.Id}' does not exist; " +
+              "run --ensure-cosmos-containers (infra/scripts/Deploy-SharedResources.ps1 runs it " +
+              "after each shared deploy)."
+            : $"{(int)ex.StatusCode}/{ex.SubStatusCode}.";
+
+    // Logged here as well as returned: for 404s CosmosMetricsHelper skips its
+    // diagnostic log, so without this the only record would be the CLI's stderr.
+    private JobScheduleHistoryException Fail(string operation, string bareJobName, Exception ex, string reason)
     {
-        var remediation = ex.StatusCode == HttpStatusCode.NotFound
-            ? $" Container '{Container.Id}' does not exist; run --ensure-cosmos-containers " +
-              "(infra/scripts/Deploy-SharedResources.ps1 runs it after each shared deploy)."
-            : string.Empty;
+        Logger.LogError(ex,
+            "Schedule history {Operation} failed for {JobName} in container {Container}: {Reason}",
+            operation, bareJobName, Container.Id, reason);
 
         return new JobScheduleHistoryException(
-            $"Could not {operation} schedule history for {bareJobName}: " +
-            $"{(int)ex.StatusCode}/{ex.SubStatusCode}.{remediation}",
-            ex);
+            $"Could not {operation} schedule history for {bareJobName}: {reason}", ex);
     }
 }

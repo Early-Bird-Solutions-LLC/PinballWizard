@@ -1105,8 +1105,10 @@ rootCommand.SetAction(async (ParseResult parseResult, CancellationToken cancella
         {
             Console.Error.WriteLine(
                 "--check-job-schedules requires Cosmos:AccountResourceId so the " +
-                "CLI can resolve subscription + resource group for ARM. " +
-                "Set it alongside Cosmos:AccountEndpoint (Managed Identity).");
+                "CLI can resolve subscription + resource group for ARM, and " +
+                "Cosmos:AccountEndpoint (Managed Identity) for the job_schedule_history " +
+                "store. The identity needs Container Apps Jobs read access at RG scope " +
+                "and Cosmos data-plane access; --ensure-cosmos-containers creates the container.");
             Environment.ExitCode = 2;
             return;
         }

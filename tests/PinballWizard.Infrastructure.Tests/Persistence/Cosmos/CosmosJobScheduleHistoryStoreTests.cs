@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -16,6 +17,7 @@ namespace PinballWizard.Infrastructure.Tests.Persistence.Cosmos;
 public sealed class CosmosJobScheduleHistoryStoreTests
 {
     private const string Job = "pinwiz-job-barrelsoffun";
+    private static readonly DateTimeOffset Now = new(2026, 12, 5, 8, 0, 0, TimeSpan.Zero);
 
     private readonly Container _container = Substitute.For<Container>();
     private readonly CosmosJobScheduleHistoryStore _store;
@@ -25,7 +27,8 @@ public sealed class CosmosJobScheduleHistoryStoreTests
         _container.Id.Returns("job_schedule_history");
         _store = new CosmosJobScheduleHistoryStore(
             _container,
-            NullLogger<CosmosJobScheduleHistoryStore>.Instance);
+            NullLogger<CosmosJobScheduleHistoryStore>.Instance,
+            new FixedTimeProvider(Now));
     }
 
     [Fact]
@@ -56,6 +59,7 @@ public sealed class CosmosJobScheduleHistoryStoreTests
 
     // 404 substatus 1003 = "Owner resource does not exist" (the container), per
     // https://learn.microsoft.com/azure/cosmos-db/container-copy#known-and-common-issues
+    // (cause: https://learn.microsoft.com/azure/cosmos-db/troubleshoot-not-found).
     [Fact]
     public async Task GetLastScheduledSuccessAsync_ContainerMissing_FailsWithRemediation()
     {
@@ -77,8 +81,50 @@ public sealed class CosmosJobScheduleHistoryStoreTests
             _store.GetLastScheduledSuccessAsync(Job, CancellationToken.None));
     }
 
+    // A corrupt row must fail the check with a reason (exit 2), not escape the
+    // CLI's handlers as an unclassified exception.
     [Fact]
-    public async Task RecordLastScheduledSuccessAsync_UpsertsOneRowKeyedByJob()
+    public async Task GetLastScheduledSuccessAsync_MalformedRow_FailsAsHistoryError()
+    {
+        _container
+            .ReadItemAsync<JobScheduleHistoryCosmosRecord>(
+                Job, new PartitionKey(Job), Arg.Any<ItemRequestOptions>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new JsonException("missing required property"));
+
+        var ex = await Assert.ThrowsAsync<JobScheduleHistoryException>(() =>
+            _store.GetLastScheduledSuccessAsync(Job, CancellationToken.None));
+
+        Assert.Contains("malformed", ex.Message, StringComparison.Ordinal);
+        Assert.IsType<JsonException>(ex.InnerException);
+    }
+
+    // The SDK reports its own request timeout as CosmosOperationCanceledException,
+    // an OperationCanceledException that is not a CosmosException. Nobody asked
+    // for cancellation, so it is a store failure.
+    [Fact]
+    public async Task GetLastScheduledSuccessAsync_CosmosTimeout_FailsAsHistoryError()
+    {
+        SetupReadThrowsTimeout();
+
+        var ex = await Assert.ThrowsAsync<JobScheduleHistoryException>(() =>
+            _store.GetLastScheduledSuccessAsync(Job, CancellationToken.None));
+
+        Assert.Contains("timed out", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetLastScheduledSuccessAsync_CallerCancelled_PropagatesCancellation()
+    {
+        SetupReadThrowsTimeout();
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAsync<CosmosOperationCanceledException>(() =>
+            _store.GetLastScheduledSuccessAsync(Job, cts.Token));
+    }
+
+    [Fact]
+    public async Task RecordLastScheduledSuccessAsync_NewSuccess_UpsertsRowKeyedByJob()
     {
         var success = new DateTimeOffset(2026, 12, 1, 4, 1, 0, TimeSpan.Zero);
         JobScheduleHistoryCosmosRecord? written = null;
@@ -95,6 +141,7 @@ public sealed class CosmosJobScheduleHistoryStoreTests
         Assert.Equal(Job, written.Id);
         Assert.Equal(Job, written.PartitionKey);
         Assert.Equal(success, written.LastScheduledSuccessUtc);
+        Assert.Equal(Now, written.RecordedAtUtc);
         await _container.Received(1).UpsertItemAsync(
             Arg.Any<JobScheduleHistoryCosmosRecord>(),
             new PartitionKey(Job), Arg.Any<ItemRequestOptions>(), Arg.Any<CancellationToken>());
@@ -115,11 +162,23 @@ public sealed class CosmosJobScheduleHistoryStoreTests
         Assert.Contains("--ensure-cosmos-containers", ex.Message, StringComparison.Ordinal);
     }
 
+    private void SetupReadThrowsTimeout() =>
+        _container
+            .ReadItemAsync<JobScheduleHistoryCosmosRecord>(
+                Job, new PartitionKey(Job), Arg.Any<ItemRequestOptions>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new CosmosOperationCanceledException(
+                new OperationCanceledException("request timeout"), Substitute.For<CosmosDiagnostics>()));
+
     private void SetupReadThrows(CosmosException ex) =>
         _container
             .ReadItemAsync<JobScheduleHistoryCosmosRecord>(
                 Job, new PartitionKey(Job), Arg.Any<ItemRequestOptions>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(ex);
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
 
     // The SDK's ItemResponse<T> has no public ctor, so each test class carries its own
     // minimal stand-in (same shape as CosmosAdminSettingsRepositoryTests).
