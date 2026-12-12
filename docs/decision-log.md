@@ -30,6 +30,18 @@ Otherwise, this log is the right home.
 
 <!-- New entries append below this marker, newest at the top. -->
 
+## 2026-11-29 — Schedule watchdog: new-job grace + durable success history
+
+**Decision:** Start a never-succeeded job's schedule clock at its ARM creation time, and carry each job's last scheduled success forward in Cosmos `job_schedule_history` rather than relying on ARM execution history alone.
+
+**Alternatives considered:** (a) Keep accepting new-job alerts — rejected: pintips produced seven daily false alerts (2026-11-16..22), which teaches the operator to ignore the alert. (b) Derive the expected last fire time from each job's cron — rejected: still reads ARM, so a monthly success that has aged out (~30 d) is still invisible. (c) Drop monthly jobs from the catalog — rejected: that is the silent-gap failure #856 exists to catch. (d) Degrade to ARM-only when the store fails — rejected: violates "fallbacks must not hide failures".
+
+**Rationale:** Live evidence: opdb's 2026-10-18 success left ARM between the 2026-11-17 and 2026-11-18 watchdog runs; the monthly MaxGap is 768 h. ARM `systemData.createdAt` is stable across Deployment Stack redeploys.
+
+**Revisit when:** ARM execution retention exceeds the longest MaxGap, or jobs emit heartbeats the watchdog can read instead.
+
+**Related:** ADR-0068 (amendment 2026-11-29), #856
+
 ## 2026-11-16 — ACA schedule watchdog uses ARM + existing failure alert
 
 **Decision:** Cover #856 missing-run detection with daily job `pinwiz-job-watchdog` (`--check-job-schedules`) rather than a seventh Log Analytics scheduledQueryRule.

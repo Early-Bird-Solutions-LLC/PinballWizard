@@ -321,6 +321,17 @@ public sealed class CosmosOptions
                 ExcludedPaths = ["/*"],
             },
         },
+        // job_schedule_history — schedule watchdog (ADR-0068 amendment). One row per
+        // scheduled ACA job holding the last scheduled success the watchdog has seen,
+        // because ARM keeps only ~30 days of execution history (less than the monthly
+        // MaxGap). Partition key /job_name (= id): every access is a point read or
+        // upsert by bare job name. No TTL: expiring rows would reopen the retention
+        // gap this container closes. Default indexing: ~20 tiny rows, never queried.
+        new()
+        {
+            Name = "job_schedule_history",
+            PartitionKeyPath = "/job_name",
+        },
     ];
 
     /// <summary>
