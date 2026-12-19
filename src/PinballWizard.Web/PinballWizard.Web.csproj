@@ -59,11 +59,12 @@
     <PackageReference Include="Microsoft.Identity.Web" />
     <PackageReference Include="Microsoft.Identity.Web.UI" />
     <!--
-      Override the vulnerable System.Security.Cryptography.Pkcs that
-      Microsoft.Identity.Web pulls transitively, which would otherwise fail
-      restore with NU1903. The version and its advisories live in
-      Directory.Packages.props.
+      Override the vulnerable Microsoft.Bcl.Cryptography and
+      System.Security.Cryptography.Pkcs packages that Microsoft.Identity.Web
+      pulls transitively, which would otherwise fail restore with NU1903.
+      The versions and their advisories live in Directory.Packages.props.
     -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
 
     <!--
