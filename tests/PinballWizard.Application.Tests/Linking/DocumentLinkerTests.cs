@@ -928,6 +928,8 @@ public class DocumentLinkerTests
 
         var monsterBash = MakeCgcMonsterBashFamily();
         const string blobName = "chicagogaminggamepage/MB_Manual_Rev_1.pdf";
+        // Matches live MB_Manual_Rev_1.pdf (44 MB — under the 100 MB DefaultMaxStreamBytes
+        // cap, so preview extraction runs and returns OcrRequired rather than size-skipping).
         blobStore.GetSizeAsync(blobName, Arg.Any<CancellationToken>()).Returns(44L * 1024 * 1024);
         blobStore.TryOpenReadAsync(blobName, Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<Stream?>(Stream.Null));
@@ -1189,6 +1191,130 @@ public class DocumentLinkerTests
 
         Assert.Equal(LinkStatus.NotInCatalog, result.FinalStatus);
         Assert.Null(result.ResolutionStrategy);
+        Assert.Empty(result.LinkedMachineIds);
+        await docWriter.DidNotReceive().UpsertFromRawAsync(
+            Arg.Any<RawDocumentRecord>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<EditionScope>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_SameFamilyEditionXref_NarrowsToEdition()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Game.Slug ("godzilla") resolves to the 2-edition family GweeP with no
+        // edition token in the filename, while an edition-specific cross-reference
+        // ("/game/godzilla-pro/") resolves cleanly to one base in the SAME GroupId.
+        // Same-family narrowing must still link to that edition rather than being
+        // treated as a cross-game slug conflict.
+        var pro = MakeMachine(id: "GweeP-MW95j", title: "Godzilla (Pro)", slug: "godzilla");
+        pro.GroupId = "GweeP"; pro.Year = 2021; pro.EditionTokens = ["pro"];
+        var premLe = MakeMachine(id: "GweeP-Ml9pZ", title: "Godzilla (Premium/LE)", slug: "godzilla");
+        premLe.GroupId = "GweeP"; premLe.Year = 2021; premLe.EditionTokens = ["premium", "le", "70th"];
+
+        var raw = MakeRaw(
+            fileUrl: "https://sternpinball.com/wp-content/uploads/2022/05/manual.pdf",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.GamePage,
+            crossRefs: [GamePageXref("godzilla-pro")],
+            game: new GameReference
+            {
+                Title = "Godzilla",
+                Slug = "godzilla",
+                GamePageUrl = "https://sternpinball.com/game/godzilla/",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter, machines: [pro, premLe]);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.Linked, result.FinalStatus);
+        Assert.Equal("xref_slug_resolver", result.ResolutionStrategy);
+        Assert.Equal(["GweeP-MW95j"], result.LinkedMachineIds);
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_CompetingSingleMachineXref_DoesNotLinkOrFallBack()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Game.Slug resolves to the Monster Bash family (GroupId Gr3EW, unresolved
+        // edition), while a cross-reference resolves to a DIFFERENT game (Deadpool).
+        // Neither game may win: multi-game Tier-1 conflict clears the fallback.
+        var deadpool = MakeMachine(id: "AAAA-0001", manufacturer: "stern", title: "Deadpool", slug: "deadpool");
+        deadpool.GroupId = "GrpDeadpool";
+        var machines = MakeCgcMonsterBashFamily().Append(deadpool).ToArray();
+
+        var raw = MakeRaw(
+            fileUrl: "https://www.chicago-gaming.com/coinop/generic_brochure.pdf",
+            discoveryUrl: "https://www.chicago-gaming.com/coinop/",
+            docType: DocumentType.Other,
+            sourceType: SourceType.ChicagoGamingGamePage,
+            crossRefs: [GamePageXref("deadpool")],
+            game: new GameReference
+            {
+                Title = "Monster Bash",
+                Slug = "monster-bash",
+                GamePageUrl = "https://www.chicago-gaming.com/coinop/monster-bash",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter, machines: machines);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.NotInCatalog, result.FinalStatus);
+        Assert.Null(result.ResolutionStrategy);
+        Assert.Empty(result.LinkedMachineIds);
+        await docWriter.DidNotReceive().UpsertFromRawAsync(
+            Arg.Any<RawDocumentRecord>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<EditionScope>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_GroupLevelDocWithCrossGroupEraCollision_StaysNeedsReview()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Even when ResolveEditionFamily itself returns a group-level fan-out
+        // (Feature Matrix), a cross-group title-superset collision (#596) with the
+        // stale slug sitting on the shorter 1981 family must reject to NeedsReview.
+        var stern1981A = MakeMachine(id: "G4yZN-MDEP7", manufacturer: "stern", title: "Iron Maiden", slug: "iron-maiden");
+        stern1981A.GroupId = "G4yZN"; stern1981A.Year = 1981; stern1981A.EditionTokens = ["widebody"];
+        var stern1981B = MakeMachine(id: "G4yZN-MDEP8", manufacturer: "stern", title: "Iron Maiden", slug: "iron-maiden");
+        stern1981B.GroupId = "G4yZN"; stern1981B.Year = 1981; stern1981B.EditionTokens = ["standard"];
+        var stern2018 = MakeMachine(id: "G4dOQ-M2018", manufacturer: "stern", title: "Iron Maiden: Legacy of the Beast", slug: "");
+        stern2018.GroupId = "G4dOQ"; stern2018.Year = 2018; stern2018.EditionTokens = ["pro", "premium", "le"];
+
+        var raw = MakeRaw(
+            fileUrl: "https://sternpinball.com/wp-content/uploads/Iron-Maiden-Feature-Matrix.pdf",
+            docType: DocumentType.Flyer,
+            sourceType: SourceType.GamePage,
+            linkText: "Feature Matrix",
+            game: new GameReference
+            {
+                Title = "Iron Maiden",
+                Slug = "iron-maiden",
+                GamePageUrl = "https://sternpinball.com/game/iron-maiden/",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter,
+            machines: [stern1981A, stern1981B, stern2018]);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.NeedsReview, result.FinalStatus);
         Assert.Empty(result.LinkedMachineIds);
         await docWriter.DidNotReceive().UpsertFromRawAsync(
             Arg.Any<RawDocumentRecord>(), Arg.Any<string>(), Arg.Any<string>(),
