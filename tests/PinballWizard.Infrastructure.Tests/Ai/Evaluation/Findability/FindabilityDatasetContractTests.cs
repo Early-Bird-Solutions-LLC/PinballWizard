@@ -79,9 +79,8 @@ public sealed class FindabilityDatasetContractTests
         // `designers` and the machine index searched them. Pin that designer
         // probes remain present in the judged dataset.
         var designerProbeCount = 0;
-        foreach (var rawLine in File.ReadAllLines(DatasetPath()))
+        foreach (var trimmed in File.ReadAllLines(DatasetPath()).Select(static line => line.Trim()))
         {
-            var trimmed = rawLine.Trim();
             if (trimmed.Length == 0 || trimmed.StartsWith('#'))
                 continue;
 

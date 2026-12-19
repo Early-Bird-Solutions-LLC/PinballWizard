@@ -223,6 +223,22 @@ public sealed class MachineSuggestQueryNormalizerTests
     }
 
     [Fact]
+    public void DesignersMatchQuery_PartialFirstNameOverlapOnly_ReturnsFalse()
+    {
+        // "John Wick" shares only "john" with designer "John Borg", and
+        // "Steve Ritchie" shares only "steve" with "Steve Kordek". Requiring
+        // every query token to match one designer prevents title queries from
+        // pulling in unrelated designer matches (PR #1131 Bugbot).
+        var titleTokens = MachineSuggestQueryNormalizer.Tokenize("John Wick");
+        Assert.False(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["John Borg"], titleTokens));
+
+        var designerTokens = MachineSuggestQueryNormalizer.Tokenize("Steve Ritchie");
+        Assert.False(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Steve Kordek"], designerTokens));
+    }
+
+    [Fact]
     public void DesignersMatchQuery_NullOrEmptyDesigners_ReturnsFalse()
     {
         var tokens = MachineSuggestQueryNormalizer.Tokenize("Keith Elwin");

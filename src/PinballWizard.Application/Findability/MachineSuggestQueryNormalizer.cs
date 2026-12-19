@@ -175,11 +175,12 @@ public static class MachineSuggestQueryNormalizer
         return false;
     }
 
-    // True when any credited designer name on a hit is on-topic for the
-    // normalized query tokens (exact token or >= MinPrefixMatchLength prefix).
-    // Keeps designer-search hits ("Keith Elwin", "John Borg") from being
-    // discarded by the #785 title post-filter when an unrelated machine title
-    // happens to share a first name ("John Wick", "Black Jack").
+    // True when a credited designer name matches EVERY normalized query token
+    // (exact token or >= MinPrefixMatchLength prefix). Requiring all query
+    // tokens to match one designer keeps multi-token designer queries ("John
+    // Borg", "keith elw", "best games by steve ritchie") while ensuring a title
+    // query that shares only a first name ("John Wick") does not retain
+    // unrelated machines designed by John Borg (#611).
     public static bool DesignersMatchQuery(
         IReadOnlyList<string>? designers,
         IReadOnlyList<string> queryTokens)
@@ -189,11 +190,42 @@ public static class MachineSuggestQueryNormalizer
 
         foreach (var designer in designers)
         {
-            if (TitleMatchesQuery(designer, queryTokens))
+            if (string.IsNullOrWhiteSpace(designer))
+                continue;
+
+            var designerTokens = TokenizeTitle(designer);
+            if (designerTokens.Count == 0)
+                continue;
+
+            if (AllTokensMatch(queryTokens, designerTokens))
                 return true;
         }
 
         return false;
+    }
+
+    private static bool AllTokensMatch(
+        IReadOnlyList<string> queryTokens,
+        List<string> candidateTokens)
+    {
+        foreach (var q in queryTokens)
+        {
+            var matched = false;
+            foreach (var t in candidateTokens)
+            {
+                if (string.Equals(q, t, StringComparison.Ordinal)
+                    || (q.Length >= MinPrefixMatchLength && t.StartsWith(q, StringComparison.Ordinal)))
+                {
+                    matched = true;
+                    break;
+                }
+            }
+
+            if (!matched)
+                return false;
+        }
+
+        return true;
     }
 
     // Title-side tokenize: structural stopwords only — never strips intent

@@ -208,6 +208,29 @@ public sealed class MachineSuggestServiceTests
     }
 
     [Fact]
+    public async Task SuggestAsync_TitleQuerySharingDesignerFirstName_DropsUnrelatedDesignerHits()
+    {
+        // Title query "John Wick" (PR #1131 Bugbot): John Wick matches via title,
+        // while Metallica / Guardians only share "john" in designer "John Borg".
+        // DesignersMatchQuery must require all query tokens to match one designer
+        // so unrelated John Borg machines are dropped.
+        var hits = new List<MachineSearchHit>
+        {
+            BuildHit("Gjw-001",     "John Wick", "Stern Pinball", 2024, "Gjw", 12.0, ["Elliot Eismin"]),
+            BuildHit("GRBE4-MJ9rE", "Metallica", "Stern Pinball", 2013, "GRBE4", 5.0, ["John Borg"]),
+            BuildHit("G5pe4-gotg",  "Guardians of the Galaxy", "Stern Pinball", 2017, "Ggotg", 4.5, ["John Borg"]),
+        };
+        _index.SearchAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<MachineSearchHit>>(hits));
+        var service = BuildService();
+
+        var result = await service.SuggestAsync("John Wick", top: 8, CancellationToken.None);
+
+        var suggestion = Assert.Single(result);
+        Assert.Equal("John Wick", suggestion.Title);
+    }
+
+    [Fact]
     public async Task SuggestAsync_QuestionShapedDesignerQuery_KeepsDesignerHitsAndDropsNoise()
     {
         // Question-wrapped designer query ("best games by keith elwin"):
