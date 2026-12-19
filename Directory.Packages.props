@@ -246,9 +246,23 @@
       first patched version (blocks restore under TreatWarningsAsErrors /
       NU1903). Client package moves with it so the WASM payload and the
       server that delivers it stay on one patch.
+      10.0.16 — GHSA-rqwp-67g9-2w53 (CVE-2026-136568, high) marks
+      Microsoft.Extensions.Validation vulnerable for >= 10.0.0, < 10.0.16
+      (pulled transitively via Components.Web / Components.Forms) and names
+      10.0.16 as the first patched version.
     -->
-    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.Server" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.Server" Version="10.0.16" />
+    <!--
+      Microsoft.Bcl.Cryptography arrives transitively through
+      Microsoft.Identity.Web 4.18.0 (via Microsoft.IdentityModel.Tokens 8.23.0)
+      at 10.0.2. GHSA-jhxf-6qff-p2jg (CVE-2026-128145, high) marks
+      >= 10.0.0, <= 10.0.15 vulnerable and names 10.0.16 as the first patched
+      version. PinballWizard.Web references it without a version to lift the
+      transitive resolution. Remove once Microsoft.Identity.Web / IdentityModel
+      depends on >= 10.0.16 itself.
+    -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <!--
       System.Security.Cryptography.Pkcs arrives transitively through
       Microsoft.Identity.Web 4.18.0 (via Identity.Web.TokenCache) at 10.0.10.
