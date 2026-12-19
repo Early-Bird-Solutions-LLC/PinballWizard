@@ -1238,6 +1238,94 @@ public class DocumentLinkerTests
     }
 
     [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_DirectGameSlugPlusSameFamilyXref_KeepsDirectLink()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Symmetric case: Game.Slug ("godzilla-pro") directly resolves one base in
+        // GweeP, while a cross-ref ("/game/godzilla/") resolves to the same family
+        // with no edition signal. The family-level xref adds no conflict — the
+        // direct Game.Slug resolution must be preserved.
+        var pro = MakeMachine(id: "GweeP-MW95j", title: "Godzilla (Pro)", slug: "godzilla");
+        pro.GroupId = "GweeP"; pro.Year = 2021; pro.EditionTokens = ["pro"];
+        var premLe = MakeMachine(id: "GweeP-Ml9pZ", title: "Godzilla (Premium/LE)", slug: "godzilla");
+        premLe.GroupId = "GweeP"; premLe.Year = 2021; premLe.EditionTokens = ["premium", "le", "70th"];
+
+        var raw = MakeRaw(
+            fileUrl: "https://sternpinball.com/wp-content/uploads/2022/05/manual.pdf",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.GamePage,
+            crossRefs: [GamePageXref("godzilla")],
+            game: new GameReference
+            {
+                Title = "Godzilla Pro",
+                Slug = "godzilla-pro",
+                GamePageUrl = "https://sternpinball.com/game/godzilla-pro/",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter, machines: [pro, premLe]);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.Linked, result.FinalStatus);
+        Assert.Equal("game_slug_resolver", result.ResolutionStrategy);
+        Assert.Equal(["GweeP-MW95j"], result.LinkedMachineIds);
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_TwoSlugsForSameFamilyNoEdition_StillFallsBack()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Two distinct slugs pointing at the SAME OPDB edition family (e.g.
+        // Game.Slug "monster-bash" plus a secondary slug alias for Gr3EW) with
+        // no edition token anywhere still identify one game — fallback must fire.
+        var monsterBash = MakeCgcMonsterBashFamily();
+        foreach (var m in monsterBash)
+        {
+            m.ManufacturerSlugs["cgc-alt"] = "monster-bash-remake";
+        }
+
+        var raw = MakeRaw(
+            fileUrl: "https://www.chicago-gaming.com/coinop/MB_Manual_Rev_1.pdf",
+            discoveryUrl: "https://www.chicago-gaming.com/coinop/monster-bash",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.ChicagoGamingGamePage,
+            crossRefs:
+            [
+                new CrossReference
+                {
+                    AlsoFoundAt = "https://www.chicago-gaming.com/game/monster-bash-remake/",
+                    DiscoveryContext = "Game page",
+                    DiscoveredAt = DateTime.UtcNow,
+                },
+            ],
+            game: new GameReference
+            {
+                Title = "Monster Bash",
+                Slug = "monster-bash",
+                GamePageUrl = "https://www.chicago-gaming.com/coinop/monster-bash",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter, machines: monsterBash);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.Linked, result.FinalStatus);
+        Assert.Equal("game_slug_resolver_family", result.ResolutionStrategy);
+        Assert.Equal(EditionScope.FranchiseWide, result.EditionScope);
+        Assert.Equal(3, result.LinkedMachineIds.Count);
+    }
+
+    [Fact]
     public async Task LinkAsync_Tier1EditionFamily_CompetingSingleMachineXref_DoesNotLinkOrFallBack()
     {
         var rawRepo = Substitute.For<IRawDocumentRepository>();

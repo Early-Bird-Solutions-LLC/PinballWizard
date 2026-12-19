@@ -768,10 +768,20 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
                 && groupId is not null
                 && string.Equals(matchedGroupId, groupId, StringComparison.OrdinalIgnoreCase);
 
-            if (sameFamily && resolved is null && result is not null)
+            if (sameFamily)
             {
-                resolved = result;
-                continue;
+                if (result is null)
+                {
+                    // Same OPDB edition family with no edition narrowing adds no
+                    // conflicting evidence — preserve any direct resolution or the
+                    // captured family fallback.
+                    continue;
+                }
+                if (resolved is null)
+                {
+                    resolved = result;
+                    continue;
+                }
             }
 
             familyFallback.MarkConflicted();
