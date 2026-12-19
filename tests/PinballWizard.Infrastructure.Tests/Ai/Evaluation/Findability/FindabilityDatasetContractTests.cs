@@ -1,3 +1,4 @@
+using System.Text.Json;
 using PinballWizard.Application.Ai.Evaluation.Findability;
 using Xunit;
 
@@ -69,5 +70,31 @@ public sealed class FindabilityDatasetContractTests
                     $"Probe '{probe.Id}' has expected id '{id}' that is not OPDB-id-shaped (G…-M…).");
             }
         }
+    }
+
+    [Fact]
+    public void ProductionDataset_IncludesDesignerProbes()
+    {
+        // Issue #611: designer probes were deferred until OPDB V2 populated
+        // `designers` and the machine index searched them. Pin that designer
+        // probes remain present in the judged dataset.
+        var designerProbeCount = 0;
+        foreach (var rawLine in File.ReadAllLines(DatasetPath()))
+        {
+            var trimmed = rawLine.Trim();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#'))
+                continue;
+
+            using var doc = JsonDocument.Parse(trimmed);
+            if (doc.RootElement.TryGetProperty("category", out var cat)
+                && string.Equals(cat.GetString(), "designer", StringComparison.OrdinalIgnoreCase))
+            {
+                designerProbeCount++;
+            }
+        }
+
+        Assert.True(
+            designerProbeCount >= 5,
+            $"Expected at least 5 designer probes in findability.v1.jsonl (#611); found {designerProbeCount}.");
     }
 }

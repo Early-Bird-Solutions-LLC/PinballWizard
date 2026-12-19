@@ -55,4 +55,10 @@ public sealed record MachineSearchHit(
 
     // AI Search composite score (BM25 × scoring-profile boost). Used for
     // debug logging and eval; resolution order is determined by index rank.
-    double Score);
+    double Score,
+
+    // Credited designers from OPDB V2 enrichment (#611). Projected so
+    // callers like MachineSuggestService can recognize designer-matched hits
+    // as lexically on-topic alongside title matches. Null or empty when the
+    // machine has no credited designers in the index.
+    IReadOnlyList<string>? Designers = null);

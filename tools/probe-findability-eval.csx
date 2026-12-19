@@ -14,7 +14,7 @@ var client = new SearchClient(new Uri("https://pinwiz-search-dev-buutj.search.wi
 async Task<List<string>> Search(string query, int top)
 {
     var o = new SearchOptions { Size = top, ScoringProfile = "machine-content-intrinsic", QueryType = SearchQueryType.Simple };
-    o.SearchFields.Add("title"); o.SearchFields.Add("title_prefix"); o.SearchFields.Add("title_phonetic");
+    o.SearchFields.Add("title"); o.SearchFields.Add("title_prefix"); o.SearchFields.Add("title_phonetic"); o.SearchFields.Add("designers");
     o.Select.Add("id");
     var ids = new List<string>();
     var r = await client.SearchAsync<SearchDocument>(query, o);

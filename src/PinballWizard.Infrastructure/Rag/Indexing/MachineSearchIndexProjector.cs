@@ -47,26 +47,7 @@ public sealed class MachineSearchIndexProjector(
         await foreach (var machine in _machineRepository.StreamAllAsync(cancellationToken)
             .ConfigureAwait(false))
         {
-            var doc = new MachineSearchDocument
-            {
-                Id              = machine.Id,
-                Title           = machine.Title,
-                TitlePrefix     = machine.Title,   // same source; edge-n-gram analyzer differs
-                TitlePhonetic   = machine.Title,   // same source; phonetic analyzer differs
-                Manufacturer    = machine.ManufacturerDisplayName,
-                ManufacturerKey = machine.PartitionKey,
-                Designers       = machine.Designers,
-                Themes          = machine.Themes,
-                Year            = machine.Year,
-                GroupId         = machine.GroupId,
-                EditionLabel    = machine.EditionLabel,
-                Completeness    = MachineCompleteness.Score(machine) / 6.0,
-                LastUpdatedUtc  = machine.LastSeenAt == default
-                    ? machine.FirstSeenAt
-                    : machine.LastSeenAt,
-            };
-
-            batch.Add(doc);
+            batch.Add(ToDocument(machine));
 
             if (batch.Count >= BatchSize)
             {
@@ -95,6 +76,33 @@ public sealed class MachineSearchIndexProjector(
         PinballWizardTelemetry.MachineIndexProjectionDurationMs.Record(duration.TotalMilliseconds);
 
         return new MachineIndexProjectionResult(projected, failed, duration);
+    }
+
+    // Projects a Cosmos Machine entity into its AI Search write-side document.
+    // Exposed internal static so MachineSearchIndexProjectorTests can pin the
+    // field mapping (including Designers and Completeness) without a live client.
+    internal static MachineSearchDocument ToDocument(Machine machine)
+    {
+        ArgumentNullException.ThrowIfNull(machine);
+
+        return new MachineSearchDocument
+        {
+            Id              = machine.Id,
+            Title           = machine.Title,
+            TitlePrefix     = machine.Title,   // same source; edge-n-gram analyzer differs
+            TitlePhonetic   = machine.Title,   // same source; phonetic analyzer differs
+            Manufacturer    = machine.ManufacturerDisplayName,
+            ManufacturerKey = machine.PartitionKey,
+            Designers       = machine.Designers,
+            Themes          = machine.Themes,
+            Year            = machine.Year,
+            GroupId         = machine.GroupId,
+            EditionLabel    = machine.EditionLabel,
+            Completeness    = MachineCompleteness.Score(machine) / 6.0,
+            LastUpdatedUtc  = machine.LastSeenAt == default
+                ? machine.FirstSeenAt
+                : machine.LastSeenAt,
+        };
     }
 
     private async Task<int> FlushBatchAsync(

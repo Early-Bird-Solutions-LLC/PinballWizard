@@ -196,4 +196,38 @@ public sealed class MachineSuggestQueryNormalizerTests
         Assert.True(
             MachineSuggestQueryNormalizer.TitleMatchesQuery("Pinball Wizard", tokens));
     }
+
+    [Fact]
+    public void DesignersMatchQuery_ExactDesignerName_ReturnsTrue()
+    {
+        var tokens = MachineSuggestQueryNormalizer.Tokenize("Keith Elwin");
+
+        Assert.True(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Keith Elwin"], tokens));
+        Assert.False(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Pat Lawlor"], tokens));
+    }
+
+    [Fact]
+    public void DesignersMatchQuery_MidTypingPrefixAndQuestionFluff_ReturnsTrue()
+    {
+        var prefixTokens = MachineSuggestQueryNormalizer.Tokenize("keith elw");
+        Assert.True(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Keith Elwin"], prefixTokens));
+
+        var questionTokens = MachineSuggestQueryNormalizer.Tokenize("best games by steve ritchie");
+        Assert.True(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Steve Ritchie"], questionTokens));
+        Assert.False(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["George Gomez"], questionTokens));
+    }
+
+    [Fact]
+    public void DesignersMatchQuery_NullOrEmptyDesigners_ReturnsFalse()
+    {
+        var tokens = MachineSuggestQueryNormalizer.Tokenize("Keith Elwin");
+
+        Assert.False(MachineSuggestQueryNormalizer.DesignersMatchQuery(null, tokens));
+        Assert.False(MachineSuggestQueryNormalizer.DesignersMatchQuery([], tokens));
+    }
 }

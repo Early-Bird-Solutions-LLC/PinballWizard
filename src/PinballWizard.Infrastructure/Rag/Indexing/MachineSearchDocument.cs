@@ -39,8 +39,8 @@ internal sealed class MachineSearchDocument
     [JsonPropertyName(MachineSearchIndexFields.ManufacturerKey)]
     public string ManufacturerKey { get; set; } = string.Empty;
 
-    // Collection(String) — empty today (OPDB data gap per issue #611),
-    // modeled so the field exists in the index when data arrives
+    // Collection(String) — populated from Match Play OPDB V2 enrichment (#611)
+    // and queried by AiSearchMachineIndex for designer-based findability.
     [JsonPropertyName(MachineSearchIndexFields.Designers)]
     public List<string> Designers { get; set; } = [];
 

@@ -42,30 +42,33 @@ public sealed class AiSearchMachineIndexTests
     }
 
     [Fact]
-    public void BuildSearchOptions_SearchFields_ContainsTitlePrefixAndPhonetic()
+    public void BuildSearchOptions_SearchFields_ContainsTitlePrefixPhoneticAndDesigners()
     {
-        // The three search fields provide: BM25 + synonyms (title),
-        // edge-n-gram prefix (title_prefix), phonetic typo tolerance (title_phonetic).
+        // The four search fields provide: BM25 + synonyms (title),
+        // edge-n-gram prefix (title_prefix), phonetic typo tolerance
+        // (title_phonetic), and designer-credit lookup (designers, #611).
         var options = AiSearchMachineIndex.BuildSearchOptions(top: 5, manufacturerKey: null);
 
-        Assert.Contains(MachineSearchIndexFields.Title,        options.SearchFields);
-        Assert.Contains(MachineSearchIndexFields.TitlePrefix,  options.SearchFields);
+        Assert.Contains(MachineSearchIndexFields.Title,         options.SearchFields);
+        Assert.Contains(MachineSearchIndexFields.TitlePrefix,   options.SearchFields);
         Assert.Contains(MachineSearchIndexFields.TitlePhonetic, options.SearchFields);
+        Assert.Contains(MachineSearchIndexFields.Designers,     options.SearchFields);
     }
 
     [Fact]
     public void BuildSearchOptions_Select_ContainsAllRequiredFields()
     {
         // The Select list must include every field MachineSearchResultDocument
-        // deserializes so MapToHit can project identity + grounding data.
+        // deserializes so MapToHit can project identity + grounding + designer data.
         var options = AiSearchMachineIndex.BuildSearchOptions(top: 5, manufacturerKey: null);
 
-        Assert.Contains(MachineSearchIndexFields.Id,             options.Select);
-        Assert.Contains(MachineSearchIndexFields.Title,          options.Select);
-        Assert.Contains(MachineSearchIndexFields.Manufacturer,   options.Select);
+        Assert.Contains(MachineSearchIndexFields.Id,              options.Select);
+        Assert.Contains(MachineSearchIndexFields.Title,           options.Select);
+        Assert.Contains(MachineSearchIndexFields.Manufacturer,    options.Select);
         Assert.Contains(MachineSearchIndexFields.ManufacturerKey, options.Select);
-        Assert.Contains(MachineSearchIndexFields.GroupId,        options.Select);
-        Assert.Contains(MachineSearchIndexFields.Year,           options.Select);
+        Assert.Contains(MachineSearchIndexFields.GroupId,         options.Select);
+        Assert.Contains(MachineSearchIndexFields.Year,            options.Select);
+        Assert.Contains(MachineSearchIndexFields.Designers,       options.Select);
     }
 
     // ── MapToHit ─────────────────────────────────────────────────────────────
@@ -81,6 +84,7 @@ public sealed class AiSearchMachineIndexTests
             ManufacturerKey = "stern",
             GroupId         = "GRBN",
             Year            = 2021,
+            Designers       = ["Keith Elwin"],
         };
 
         var hit = AiSearchMachineIndex.MapToHit(doc, score: 0.95);
@@ -93,6 +97,30 @@ public sealed class AiSearchMachineIndexTests
         Assert.Equal("GRBN",          hit.GroupId);
         Assert.Equal(2021,            hit.Year);
         Assert.Equal(0.95,            hit.Score, precision: 9);
+        Assert.NotNull(hit.Designers);
+        Assert.Equal(["Keith Elwin"], hit.Designers);
+    }
+
+    [Fact]
+    public void MapToHit_NullDesigners_ProjectsEmptyList()
+    {
+        // Documents indexed before OPDB V2 enrichment (or machines with no
+        // design credits) omit `designers` in JSON; MapToHit normalizes null
+        // to an empty list so callers don't need defensive null branches.
+        var doc = new MachineSearchResultDocument
+        {
+            Id              = "GRBN-MQR4P",
+            Title           = "Godzilla",
+            Manufacturer    = "Stern Pinball",
+            ManufacturerKey = "stern",
+            Designers       = null,
+        };
+
+        var hit = AiSearchMachineIndex.MapToHit(doc, score: 0.75);
+
+        Assert.NotNull(hit);
+        Assert.NotNull(hit.Designers);
+        Assert.Empty(hit.Designers);
     }
 
     [Fact]

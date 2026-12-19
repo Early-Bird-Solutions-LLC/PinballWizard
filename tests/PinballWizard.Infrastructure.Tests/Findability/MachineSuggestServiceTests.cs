@@ -182,6 +182,58 @@ public sealed class MachineSuggestServiceTests
         Assert.NotEmpty(result);
     }
 
+    [Fact]
+    public async Task SuggestAsync_DesignerQueryWithConflictingFirstNameTitle_PreservesDesignerHits()
+    {
+        // Searching "John Borg" (#611): Metallica + Guardians match `designers`
+        // while John Wick happens to match "john" in its title. Without checking
+        // DesignersMatchQuery alongside TitleMatchesQuery, the #785 post-filter
+        // would keep only John Wick and drop all John Borg machines.
+        var hits = new List<MachineSearchHit>
+        {
+            BuildHit("GRBE4-MJ9rE", "Metallica", "Stern Pinball", 2013, "GRBE4", 12.0, ["John Borg"]),
+            BuildHit("G5pe4-gotg",  "Guardians of the Galaxy", "Stern Pinball", 2017, "Ggotg", 11.5, ["John Borg"]),
+            BuildHit("Gjw-001",     "John Wick", "Stern Pinball", 2024, "Gjw", 7.0, ["Elliot Eismin"]),
+        };
+        _index.SearchAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<MachineSearchHit>>(hits));
+        var service = BuildService();
+
+        var result = await service.SuggestAsync("John Borg", top: 8, CancellationToken.None);
+
+        Assert.Equal(3, result.Count);
+        Assert.Equal("Metallica", result[0].Title);
+        Assert.Equal("Guardians of the Galaxy", result[1].Title);
+    }
+
+    [Fact]
+    public async Task SuggestAsync_QuestionShapedDesignerQuery_KeepsDesignerHitsAndDropsNoise()
+    {
+        // Question-wrapped designer query ("best games by keith elwin"):
+        // normalizer strips "best", "games", "by" → searches "keith elwin".
+        // Designer-matched hits survive while unrelated BM25 noise is dropped.
+        var hits = new List<MachineSearchHit>
+        {
+            BuildHit("GweeP-MW95j", "Godzilla", "Stern Pinball", 2021, "GweeP", 10.0, ["Keith Elwin"]),
+            BuildHit("G4dOQ-MyNbb", "Iron Maiden: Legacy of the Beast", "Stern Pinball", 2018, "G4dOQ", 9.5, ["Keith Elwin"]),
+            BuildHit("G-noise",     "The Games", "Gottlieb", 1984, null, 3.0, ["John Trudeau"]),
+        };
+        _index.SearchAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<MachineSearchHit>>(hits));
+        var service = BuildService();
+
+        var result = await service.SuggestAsync("best games by keith elwin", top: 8, CancellationToken.None);
+
+        await _index.Received(1).SearchAsync(
+            "keith elwin",
+            Arg.Any<int>(),
+            Arg.Any<string?>(),
+            Arg.Any<CancellationToken>());
+        Assert.Equal(2, result.Count);
+        Assert.Equal("Godzilla", result[0].Title);
+        Assert.Equal("Iron Maiden: Legacy of the Beast", result[1].Title);
+    }
+
     // ── Unconfigured index ────────────────────────────────────────────────────
 
     [Fact]
@@ -471,7 +523,8 @@ public sealed class MachineSuggestServiceTests
         string manufacturer,
         int? year,
         string? groupId,
-        double score)
+        double score,
+        IReadOnlyList<string>? designers = null)
         => new(
             OpdbId: opdbId,
             Title: title,
@@ -479,7 +532,8 @@ public sealed class MachineSuggestServiceTests
             ManufacturerKey: manufacturer.ToLowerInvariant().Replace(" ", "-"),
             GroupId: groupId,
             Year: year,
-            Score: score);
+            Score: score,
+            Designers: designers);
 
     private static List<MachineSearchHit> BuildEditionHits(
         string groupId,

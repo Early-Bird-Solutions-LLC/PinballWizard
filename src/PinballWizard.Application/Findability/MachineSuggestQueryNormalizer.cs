@@ -175,6 +175,27 @@ public static class MachineSuggestQueryNormalizer
         return false;
     }
 
+    // True when any credited designer name on a hit is on-topic for the
+    // normalized query tokens (exact token or >= MinPrefixMatchLength prefix).
+    // Keeps designer-search hits ("Keith Elwin", "John Borg") from being
+    // discarded by the #785 title post-filter when an unrelated machine title
+    // happens to share a first name ("John Wick", "Black Jack").
+    public static bool DesignersMatchQuery(
+        IReadOnlyList<string>? designers,
+        IReadOnlyList<string> queryTokens)
+    {
+        if (designers is null || designers.Count == 0 || queryTokens.Count == 0)
+            return false;
+
+        foreach (var designer in designers)
+        {
+            if (TitleMatchesQuery(designer, queryTokens))
+                return true;
+        }
+
+        return false;
+    }
+
     // Title-side tokenize: structural stopwords only — never strips intent
     // words that are part of a real machine name.
     private static List<string> TokenizeTitle(string title)
