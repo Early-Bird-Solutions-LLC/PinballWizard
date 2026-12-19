@@ -116,6 +116,47 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
         public ResolutionResult.Ambiguous? Last;
     }
 
+    // Per-LinkAsync-call capture of a Tier-1 provenance slug that resolved to one
+    // unambiguous OPDB edition family whose edition could not be narrowed by
+    // filename or link text (issue #655 Gap 2). Tiers 2–4 still run first so
+    // filename or page-1/2 text can narrow to a single edition whenever present;
+    // only after Tiers 2–4 fail to link (without extraction failure or cross-game
+    // ambiguity) does LinkAsync fall back to fanning out to this family as
+    // FranchiseWide. Deliberately NOT an instance field for the same RunBatchAsync
+    // concurrency reason as AmbiguityCapture.
+    private sealed record Tier1FamilyCandidate(
+        string GroupId,
+        IReadOnlyList<Machine> Family,
+        string Slug,
+        string? ManufacturerHint,
+        string BaseStrategy);
+
+    private sealed class Tier1FamilyFallbackCapture
+    {
+        public bool Conflicted;
+        public Tier1FamilyCandidate? Candidate;
+
+        public void Record(Tier1FamilyCandidate candidate)
+        {
+            if (Conflicted) return;
+            if (Candidate is not null)
+            {
+                // More than one distinct Tier-1 slug resolved to a family — do not
+                // pick one arbitrarily.
+                Candidate = null;
+                Conflicted = true;
+                return;
+            }
+            Candidate = candidate;
+        }
+
+        public void MarkConflicted()
+        {
+            Candidate = null;
+            Conflicted = true;
+        }
+    }
+
     public DocumentLinker(
         IRawDocumentRepository rawRepo,
         ILinkOverrideRepository overrideRepo,
@@ -246,6 +287,7 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
         ArgumentNullException.ThrowIfNull(raw);
 
         var ambiguity = new AmbiguityCapture();
+        var familyFallback = new Tier1FamilyFallbackCapture();
 
         // Idempotency: skip documents that are already in a terminal state.
         // NeedsReview stays terminal on a plain --link-documents pass so a nightly
@@ -286,7 +328,7 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
         }
 
         // Tier 1: cross-reference slug.
-        var xrefResult = TryTier1ProvenanceSlug(raw, ambiguity);
+        var xrefResult = TryTier1ProvenanceSlug(raw, ambiguity, familyFallback);
         if (xrefResult is not null)
         {
             await FanOutAndUpdateAsync(raw, xrefResult, cancellationToken).ConfigureAwait(false);
@@ -363,6 +405,50 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
         // Tier 5 (ADI OCR) deferred: requires IDocumentTextExtractor.ExtractWithOcrAsync
         // or an OCR-mode parameter. Currently ~2 docs qualify. Wire when extractor
         // exposes the mode; for now those docs fall to NotInCatalog and surface in the admin UI.
+
+        // Tier 1 edition-family fallback (issue #655 Gap 2): Tier 1 resolved a
+        // single unambiguous OPDB edition family whose edition could not be narrowed
+        // from the filename or link text, and Tiers 2–4 found neither a single-edition
+        // match nor cross-game ambiguity (and extraction did not throw). Fan out to
+        // every base in the family as FranchiseWide — mirroring TryMatchPage's
+        // deliberate policy ("an edition family is one game, so fanning out is
+        // attribution-safe"). Passes through AdjustForEraCollision so a cross-group
+        // title-superset collision (#596) can never be bypassed.
+        if (ambiguity.Last is null && familyFallback.Candidate is { } familyCandidate)
+        {
+            var filename = ExtractFilename(raw.Source.FileUrl ?? string.Empty);
+            var proposed = new LinkingResult(
+                raw.DocumentId,
+                LinkStatus.Linked,
+                $"{familyCandidate.BaseStrategy}_family",
+                familyCandidate.Family.Select(m => m.Id).ToList(),
+                FailureReason: null)
+                { EditionScope = EditionScope.FranchiseWide };
+
+            var fallbackResult = AdjustForEraCollision(
+                raw,
+                filename,
+                familyCandidate.Slug,
+                familyCandidate.ManufacturerHint,
+                proposed.LinkedMachineIds,
+                $"{familyCandidate.BaseStrategy}_era",
+                ambiguity,
+                proposed: proposed);
+
+            if (fallbackResult is not null)
+            {
+                _logger.LogDebug(
+                    "Tier1 family fallback ({Strategy}): {DocumentId} → {Count} bases in family {GroupId} (no edition signal in filename/pages 1–2).",
+                    fallbackResult.ResolutionStrategy, raw.DocumentId,
+                    fallbackResult.LinkedMachineIds.Count, familyCandidate.GroupId);
+
+                await FanOutAndUpdateAsync(raw, fallbackResult, cancellationToken).ConfigureAwait(false);
+                DocumentsProcessedCounter.Add(1,
+                    new KeyValuePair<string, object?>("resolution_strategy", fallbackResult.ResolutionStrategy),
+                    new KeyValuePair<string, object?>("link_status", fallbackResult.FinalStatus.ToString().ToLowerInvariant()));
+                return fallbackResult;
+            }
+        }
 
         // Ambiguity is never guessed (ADR-0054 §5). If any tier's resolver call saw
         // multiple plausible non-family candidates, record them for the admin review
@@ -618,7 +704,10 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
     // (genuinely different GroupIds) is left to the manufacturer-preference path.
     private static bool IsEditionFamily(List<Machine> candidates) => EditionFamily.IsEditionFamilyByGroup(candidates);
 
-    private LinkingResult? TryTier1ProvenanceSlug(RawDocumentRecord raw, AmbiguityCapture ambiguity)
+    private LinkingResult? TryTier1ProvenanceSlug(
+        RawDocumentRecord raw,
+        AmbiguityCapture ambiguity,
+        Tier1FamilyFallbackCapture familyFallback)
     {
         var mfrHint = LinkingUtilities.InferManufacturerKey(raw.Source);
         var filename = ExtractFilename(raw.Source.FileUrl ?? string.Empty);
@@ -628,6 +717,7 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
         // several editions of one game — stay a SINGLE resolution rather than
         // tripping the cross-game ambiguity guard below.
         LinkingResult? resolved = null;
+        var matchedSlugCount = 0;
         var seenSlugs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Game reference slug: the scraper's own game-page provenance, stamped
@@ -637,9 +727,11 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
         // classification of which game's page produced this document.
         if (raw.Game?.Slug is { Length: > 0 } gameSlug && seenSlugs.Add(gameSlug))
         {
-            resolved = ResolveSlugViaResolver(
-                raw, gameSlug, mfrHint, filename, ambiguity,
+            var (result, slugMatched) = ResolveSlugViaResolver(
+                raw, gameSlug, mfrHint, filename, ambiguity, familyFallback,
                 "game_slug_resolver", "game_slug_resolver_edition", "game_slug_resolver_edition_group");
+            if (slugMatched) matchedSlugCount++;
+            resolved = result;
         }
 
         foreach (var xref in raw.CrossReferences)
@@ -647,14 +739,18 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
             var slug = LinkingUtilities.ExtractGameSlugFromUrl(xref.AlsoFoundAt);
             if (slug is null || !seenSlugs.Add(slug)) continue;
 
-            var result = ResolveSlugViaResolver(
-                raw, slug, mfrHint, filename, ambiguity,
+            var (result, slugMatched) = ResolveSlugViaResolver(
+                raw, slug, mfrHint, filename, ambiguity, familyFallback,
                 "xref_slug_resolver", "xref_slug_resolver_edition", "xref_slug_resolver_edition_group");
-            if (result is null) continue;
+            if (!slugMatched) continue;
 
-            if (resolved is not null)
+            matchedSlugCount++;
+            if (matchedSlugCount > 1)
             {
                 // A second, different game-slug also resolved — genuinely ambiguous.
+                // Clear any captured Tier-1 family fallback so LinkAsync never picks
+                // one of the competing games after Tiers 2–4 miss.
+                familyFallback.MarkConflicted();
                 _logger.LogDebug(
                     "Tier1 provenance_slug: {DocumentId} → ambiguous (multiple distinct game slugs resolved).",
                     raw.DocumentId);
@@ -670,9 +766,10 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
     // the resolver. ProvenanceSlug evidence makes manufacturer scoping a SOFT
     // preference — a scraper's own classification is trusted even to a lone
     // other-manufacturer machine. Strategy names tag which slug source resolved it.
-    private LinkingResult? ResolveSlugViaResolver(
+    private (LinkingResult? Result, bool SlugMatched) ResolveSlugViaResolver(
         RawDocumentRecord raw, string slug, string? mfrHint, string filename,
-        AmbiguityCapture ambiguity, string strategy, string editionStrategy, string groupStrategy)
+        AmbiguityCapture ambiguity, Tier1FamilyFallbackCapture familyFallback,
+        string strategy, string editionStrategy, string groupStrategy)
     {
         var outcome = Resolver.Resolve(new ResolutionQuery(slug, EvidenceKind.ProvenanceSlug, mfrHint));
 
@@ -681,8 +778,9 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
             case ResolutionResult.Resolved r:
                 var resolved = new LinkingResult(
                     raw.DocumentId, LinkStatus.Linked, strategy, [r.MachineId], FailureReason: null);
-                return AdjustForEraCollision(
-                    raw, filename, slug, mfrHint, [r.MachineId], strategy + "_era", ambiguity, proposed: resolved);
+                return (AdjustForEraCollision(
+                    raw, filename, slug, mfrHint, [r.MachineId], strategy + "_era", ambiguity, proposed: resolved),
+                    SlugMatched: true);
 
             case ResolutionResult.ResolvedFamily f:
                 var family = f.MachineIds.Where(_machinesById.ContainsKey)
@@ -694,19 +792,33 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
                     _logger.LogWarning(
                         "Tier1 resolver: ResolvedFamily {GroupId} but none of {Count} machine(s) present in index for {DocumentId}.",
                         f.GroupId, f.MachineIds.Count, raw.DocumentId);
-                    return null;
+                    return (null, SlugMatched: false);
                 }
-                return ResolveEditionFamily(raw, family, filename, page1Text: null,
+                var viaEdition = ResolveEditionFamily(raw, family, filename, page1Text: null,
                     editionStrategy, groupStrategy);
+                if (viaEdition is not null)
+                {
+                    return (AdjustForEraCollision(
+                        raw, filename, slug, mfrHint, viaEdition.LinkedMachineIds,
+                        strategy + "_era", ambiguity, proposed: viaEdition),
+                        SlugMatched: true);
+                }
+
+                // Edition unresolved from filename/link-text: record the family so
+                // LinkAsync can fall back to FranchiseWide after Tiers 2–4 fail to
+                // narrow to a single edition (issue #655 Gap 2).
+                familyFallback.Record(new Tier1FamilyCandidate(f.GroupId, family, slug, mfrHint, strategy));
+                return (null, SlugMatched: true);
 
             case ResolutionResult.Ambiguous a:
-                return AdjustForEraCollision(
+                return (AdjustForEraCollision(
                     raw, filename, slug, mfrHint,
                     a.Candidates.Select(c => c.MachineId).ToList(),
-                    strategy + "_era", ambiguity, proposed: null, ambiguous: a);
+                    strategy + "_era", ambiguity, proposed: null, ambiguous: a),
+                    SlugMatched: true);
 
             case ResolutionResult.NoMatch:
-                return null;
+                return (null, SlugMatched: false);
 
             // Invariant #17 — never silently degrade an unknown outcome.
             default:

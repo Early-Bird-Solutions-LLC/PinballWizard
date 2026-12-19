@@ -845,7 +845,7 @@ public class DocumentLinkerTests
     }
 
     [Fact]
-    public async Task LinkAsync_Tier1EditionFamily_NoEditionSignal_StaysNotInCatalog()
+    public async Task LinkAsync_Tier1EditionFamily_NoEditionSignal_FallsBackToFranchiseWideFamily()
     {
         var rawRepo = Substitute.For<IRawDocumentRepository>();
         var overrideRepo = Substitute.For<ILinkOverrideRepository>();
@@ -853,9 +853,11 @@ public class DocumentLinkerTests
         var docWriter = Substitute.For<IScrapedDocumentRepository>();
 
         var (premium, le) = MakeBatman66Family();
-        // No edition signal anywhere (opaque filename, no anchor edition word). The
-        // family can't be disambiguated → the doc must degrade visibly to
-        // NotInCatalog, NOT be mis-linked to an arbitrary edition.
+        // No edition signal in filename, anchor text, or pages 1–2 (no preview
+        // extractor configured). Tier 1 resolved one unambiguous OPDB edition
+        // family, so after Tiers 2–4 fail to narrow to a single edition, the
+        // linker falls back to fanning out FranchiseWide across the family
+        // (issue #655 Gap 2 — mirrors TryMatchPage's attribution-safe policy).
         var raw = MakeRaw(
             fileUrl: "https://sternpinball.com/wp-content/uploads/2018/10/flyer.pdf",
             docType: DocumentType.Flyer,
@@ -868,8 +870,329 @@ public class DocumentLinkerTests
         await linker.InitializeAsync(CancellationToken.None);
         var result = await linker.LinkAsync(raw, CancellationToken.None);
 
-        Assert.Equal(LinkStatus.NotInCatalog, result.FinalStatus);
+        Assert.Equal(LinkStatus.Linked, result.FinalStatus);
+        Assert.Equal("xref_slug_resolver_family", result.ResolutionStrategy);
+        Assert.Equal(EditionScope.FranchiseWide, result.EditionScope);
+        Assert.Equal(2, result.LinkedMachineIds.Count);
+        Assert.Contains("GRoz4-MjBV6", result.LinkedMachineIds);
+        Assert.Contains("GRoz4-MrRPw", result.LinkedMachineIds);
+
+        await docWriter.Received(1).UpsertFromRawAsync(
+            raw, "GRoz4-MjBV6", Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string?>(), EditionScope.FranchiseWide, Arg.Any<CancellationToken>());
+        await docWriter.Received(1).UpsertFromRawAsync(
+            raw, "GRoz4-MrRPw", Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string?>(), EditionScope.FranchiseWide, Arg.Any<CancellationToken>());
+    }
+
+    // -------------------------------------------------------------------------
+    // Tier 1 edition-family fallback (issue #655 Gap 2):
+    // Generic manuals/brochures (e.g. CGC Monster Bash MB_Manual_Rev_1.pdf or
+    // Attack from Mars AFM_Brochure.pdf) whose Tier-1 provenance slug resolves
+    // cleanly to a single multi-edition OPDB family, but whose filename and
+    // image-only pages 1–2 carry no edition token, fall back to FranchiseWide
+    // fan-out AFTER Tiers 2–4 have had a chance to narrow to one edition.
+    // -------------------------------------------------------------------------
+
+    private static Machine[] MakeCgcMonsterBashFamily()
+    {
+        var classic = MakeMachine(id: "Gr3EW-M4oP1", manufacturer: "cgc", title: "Monster Bash (Classic)", slug: "monster-bash");
+        classic.GroupId = "Gr3EW"; classic.Year = 2018; classic.EditionTokens = ["classic"];
+        var se = MakeMachine(id: "Gr3EW-MdE2q", manufacturer: "cgc", title: "Monster Bash (Special Edition)", slug: "monster-bash");
+        se.GroupId = "Gr3EW"; se.Year = 2018; se.EditionTokens = ["se"];
+        var le = MakeMachine(id: "Gr3EW-ML9r3", manufacturer: "cgc", title: "Monster Bash (Limited Edition)", slug: "monster-bash");
+        le.GroupId = "Gr3EW"; le.Year = 2018; le.EditionTokens = ["le"];
+        return [classic, se, le];
+    }
+
+    private static Machine[] MakeCgcAttackFromMarsFamily()
+    {
+        var classic = MakeMachine(id: "G4do5-M1aB1", manufacturer: "cgc", title: "Attack from Mars (Classic)", slug: "attack-from-mars");
+        classic.GroupId = "G4do5"; classic.Year = 2017; classic.EditionTokens = ["classic"];
+        var se = MakeMachine(id: "G4do5-M2cD2", manufacturer: "cgc", title: "Attack from Mars (Special Edition)", slug: "attack-from-mars");
+        se.GroupId = "G4do5"; se.Year = 2017; se.EditionTokens = ["se"];
+        var le = MakeMachine(id: "G4do5-M3eF3", manufacturer: "cgc", title: "Attack from Mars (Limited Edition)", slug: "attack-from-mars");
+        le.GroupId = "G4do5"; le.Year = 2017; le.EditionTokens = ["le"];
+        return [classic, se, le];
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1GameSlug_GenericCgcManual_ImageOnlyCover_FallsBackToFranchiseWideFamily()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+        var previewExtractor = Substitute.For<IDocumentPreviewExtractor>();
+        var blobStore = Substitute.For<IDocumentBlobStore>();
+
+        var monsterBash = MakeCgcMonsterBashFamily();
+        const string blobName = "chicagogaminggamepage/MB_Manual_Rev_1.pdf";
+        blobStore.GetSizeAsync(blobName, Arg.Any<CancellationToken>()).Returns(44L * 1024 * 1024);
+        blobStore.TryOpenReadAsync(blobName, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<Stream?>(Stream.Null));
+        previewExtractor.ExtractPreviewAsync(Arg.Any<Stream>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(ExtractedPreview.Failure(ExtractionStatus.OcrRequired, "image-only pages 1-2"));
+
+        var raw = MakeRaw(
+            documentId: "doc_4ea5f0c438428b8b",
+            fileUrl: "https://www.chicago-gaming.com/coinop/monster-bash/MB_Manual_Rev_1.pdf",
+            discoveryUrl: "https://www.chicago-gaming.com/coinop/monster-bash",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.ChicagoGamingGamePage,
+            linkText: "Owner's Manual",
+            file: new DownloadedFileInfo { LocalPath = blobName, Filename = "MB_Manual_Rev_1.pdf" },
+            game: new GameReference
+            {
+                Title = "Monster Bash",
+                Slug = "monster-bash",
+                GamePageUrl = "https://www.chicago-gaming.com/coinop/monster-bash",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter,
+            machines: monsterBash, previewExtractor: previewExtractor, blobStore: blobStore);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.Linked, result.FinalStatus);
+        Assert.Equal("game_slug_resolver_family", result.ResolutionStrategy);
+        Assert.Equal(EditionScope.FranchiseWide, result.EditionScope);
+        Assert.Equal(3, result.LinkedMachineIds.Count);
+        foreach (var machine in monsterBash)
+        {
+            Assert.Contains(machine.Id, result.LinkedMachineIds);
+            await docWriter.Received(1).UpsertFromRawAsync(
+                raw, machine.Id, Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string?>(), EditionScope.FranchiseWide, Arg.Any<CancellationToken>());
+        }
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_Page1NamesSingleEdition_StillNarrowsViaTier3()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+        var previewExtractor = Substitute.For<IDocumentPreviewExtractor>();
+        var blobStore = Substitute.For<IDocumentBlobStore>();
+
+        var pro = MakeMachine(id: "GweeP-MW95j", title: "Godzilla (Pro)", slug: "godzilla");
+        pro.GroupId = "GweeP"; pro.Year = 2021; pro.EditionTokens = ["pro"];
+        var premLe = MakeMachine(id: "GweeP-Ml9pZ", title: "Godzilla (Premium/LE)", slug: "godzilla");
+        premLe.GroupId = "GweeP"; premLe.Year = 2021; premLe.EditionTokens = ["premium", "le", "70th"];
+
+        const string blobName = "gamepage/manual.pdf";
+        blobStore.GetSizeAsync(blobName, Arg.Any<CancellationToken>()).Returns(1024L);
+        blobStore.TryOpenReadAsync(blobName, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<Stream?>(Stream.Null));
+        previewExtractor.ExtractPreviewAsync(Arg.Any<Stream>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(new ExtractedPreview(
+                ExtractionStatus.Success,
+                [new ExtractedPage(1, "Godzilla Pinball Machine — Pro Manual")],
+                Error: null));
+
+        // Opaque filename carries no edition token so Tier 1 captures the unresolved
+        // family, but page 1 names the Pro edition — Tier 3 must still win and narrow
+        // to the single Pro machine rather than being preempted by the fallback.
+        var raw = MakeRaw(
+            fileUrl: "https://sternpinball.com/wp-content/uploads/2022/05/manual.pdf",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.GamePage,
+            file: new DownloadedFileInfo { LocalPath = blobName, Filename = "manual.pdf" },
+            game: new GameReference
+            {
+                Title = "Godzilla",
+                Slug = "godzilla",
+                GamePageUrl = "https://sternpinball.com/game/godzilla/",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter,
+            machines: [pro, premLe], previewExtractor: previewExtractor, blobStore: blobStore);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.Linked, result.FinalStatus);
+        Assert.Equal("page_1_resolver_edition", result.ResolutionStrategy);
+        Assert.Equal(EditionScope.SingleEdition, result.EditionScope);
+        Assert.Equal(["GweeP-MW95j"], result.LinkedMachineIds);
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_PreviewExtractionThrows_StillReturnsFailed()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+        var previewExtractor = Substitute.For<IDocumentPreviewExtractor>();
+        var blobStore = Substitute.For<IDocumentBlobStore>();
+
+        var monsterBash = MakeCgcMonsterBashFamily();
+        const string blobName = "chicagogaminggamepage/MB_Manual_Rev_1.pdf";
+        blobStore.GetSizeAsync(blobName, Arg.Any<CancellationToken>()).Returns(1024L);
+        blobStore.TryOpenReadAsync(blobName, Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<Stream?>(Stream.Null));
+        previewExtractor.ExtractPreviewAsync(Arg.Any<Stream>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Throws(new InvalidOperationException("pdf parser crash"));
+
+        var raw = MakeRaw(
+            fileUrl: "https://www.chicago-gaming.com/coinop/monster-bash/MB_Manual_Rev_1.pdf",
+            discoveryUrl: "https://www.chicago-gaming.com/coinop/monster-bash",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.ChicagoGamingGamePage,
+            file: new DownloadedFileInfo { LocalPath = blobName, Filename = "MB_Manual_Rev_1.pdf" },
+            game: new GameReference
+            {
+                Title = "Monster Bash",
+                Slug = "monster-bash",
+                GamePageUrl = "https://www.chicago-gaming.com/coinop/monster-bash",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter,
+            machines: monsterBash, previewExtractor: previewExtractor, blobStore: blobStore);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        // Invariant #17: fallback must never mask an extraction exception.
+        Assert.Equal(LinkStatus.Failed, result.FinalStatus);
+        Assert.Equal("text_extraction_exception", result.FailureReason);
         Assert.Empty(result.LinkedMachineIds);
+        await docWriter.DidNotReceive().UpsertFromRawAsync(
+            Arg.Any<RawDocumentRecord>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<EditionScope>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_CrossGroupEraCollision_StaysNeedsReview_NeverFansOut()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Two 1981 editions sharing GroupId G4yZN carry the stale short slug
+        // "iron-maiden" (so Tier 1 returns ResolvedFamily("G4yZN")), while the
+        // 2018 subtitle-superset game sits in a different group (G4dOQ). With no
+        // edition signal anywhere, AdjustForEraCollision must reject and park
+        // the doc as NeedsReview — the family fallback must never bypass #596.
+        var stern1981A = MakeMachine(id: "G4yZN-MDEP7", manufacturer: "stern", title: "Iron Maiden", slug: "iron-maiden");
+        stern1981A.GroupId = "G4yZN"; stern1981A.Year = 1981; stern1981A.EditionTokens = ["widebody"];
+        var stern1981B = MakeMachine(id: "G4yZN-MDEP8", manufacturer: "stern", title: "Iron Maiden", slug: "iron-maiden");
+        stern1981B.GroupId = "G4yZN"; stern1981B.Year = 1981; stern1981B.EditionTokens = ["standard"];
+        var stern2018 = MakeMachine(id: "G4dOQ-M2018", manufacturer: "stern", title: "Iron Maiden: Legacy of the Beast", slug: "");
+        stern2018.GroupId = "G4dOQ"; stern2018.Year = 2018; stern2018.EditionTokens = ["pro", "premium", "le"];
+
+        var raw = MakeRaw(
+            fileUrl: "https://sternpinball.com/wp-content/uploads/manual.pdf",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.GamePage,
+            game: new GameReference
+            {
+                Title = "Iron Maiden",
+                Slug = "iron-maiden",
+                GamePageUrl = "https://sternpinball.com/game/iron-maiden/",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter,
+            machines: [stern1981A, stern1981B, stern2018]);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.NeedsReview, result.FinalStatus);
+        Assert.Empty(result.LinkedMachineIds);
+        await docWriter.DidNotReceive().UpsertFromRawAsync(
+            Arg.Any<RawDocumentRecord>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<EditionScope>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_CrossGameAmbiguityAtTier2_StaysNeedsReview_NeverFansOut()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Tier 1 captures an unresolved family (Batman '66), then Tier 2 sees a
+        // cross-game ambiguity in the filename ("tron" matching two different
+        // non-family machines). Cross-game ambiguity must route to NeedsReview
+        // instead of falling back to the Tier 1 family.
+        var (premium, le) = MakeBatman66Family();
+        var tronA = MakeMachine(id: "AAAA-0001", title: "Tron Pro", slug: "tron");
+        tronA.GroupId = "GrpTronA";
+        var tronB = MakeMachine(id: "BBBB-0002", title: "Tron Legacy", slug: "tron");
+        tronB.GroupId = "GrpTronB";
+
+        var raw = MakeRaw(
+            fileUrl: "https://sternpinball.com/wp-content/uploads/tron_manual.pdf",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.GamePage,
+            game: new GameReference
+            {
+                Title = "Batman '66",
+                Slug = "batman-66",
+                GamePageUrl = "https://sternpinball.com/game/batman-66/",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter,
+            machines: [premium, le, tronA, tronB]);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.NeedsReview, result.FinalStatus);
+        Assert.Empty(result.LinkedMachineIds);
+        await docWriter.DidNotReceive().UpsertFromRawAsync(
+            Arg.Any<RawDocumentRecord>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<EditionScope>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_MultipleDistinctGameSlugs_DoesNotFallBackToOneFamily()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        var machines = MakeCgcMonsterBashFamily().Concat(MakeCgcAttackFromMarsFamily()).ToArray();
+        var raw = MakeRaw(
+            fileUrl: "https://www.chicago-gaming.com/coinop/generic_brochure.pdf",
+            discoveryUrl: "https://www.chicago-gaming.com/coinop/",
+            docType: DocumentType.Other,
+            sourceType: SourceType.ChicagoGamingGamePage,
+            crossRefs:
+            [
+                new CrossReference
+                {
+                    AlsoFoundAt = "https://www.chicago-gaming.com/game/attack-from-mars/",
+                    DiscoveryContext = "Game page",
+                    DiscoveredAt = DateTime.UtcNow,
+                },
+            ],
+            game: new GameReference
+            {
+                Title = "Monster Bash",
+                Slug = "monster-bash",
+                GamePageUrl = "https://www.chicago-gaming.com/coinop/monster-bash",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter, machines: machines);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.NotInCatalog, result.FinalStatus);
+        Assert.Null(result.ResolutionStrategy);
+        Assert.Empty(result.LinkedMachineIds);
+        await docWriter.DidNotReceive().UpsertFromRawAsync(
+            Arg.Any<RawDocumentRecord>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<EditionScope>(), Arg.Any<CancellationToken>());
     }
 
     // -------------------------------------------------------------------------
