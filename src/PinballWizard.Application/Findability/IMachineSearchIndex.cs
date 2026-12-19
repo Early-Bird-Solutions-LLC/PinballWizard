@@ -12,14 +12,24 @@ namespace PinballWizard.Application.Findability;
 // prefix/typeahead, phonetic typos, and content-quality ordering.
 public interface IMachineSearchIndex
 {
-    // Returns OPDB IDs ranked by descending relevance (highest score first).
+    // Returns OPDB IDs ranked by descending relevance (highest score first),
+    // searching titles (standard + prefix + phonetic) AND credited designers
+    // (#611). Used by general findability surfaces (typeahead suggest, eval).
     // `top` bounds the result set; callers that only need one result pass top=1.
     // When `manufacturerKey` is non-null/non-whitespace, results are restricted to
-    // that manufacturer partition (server-side filter) — used by ingestion-time
-    // resolution that already knows the manufacturer. Null = unscoped (the
-    // getMachineByTitle default). An empty list is a valid honest-miss answer —
-    // callers must not fabricate.
+    // that manufacturer partition (server-side filter). Null = unscoped.
+    // An empty list is a valid honest-miss answer — callers must not fabricate.
     Task<IReadOnlyList<MachineSearchHit>> SearchAsync(
+        string query,
+        int top,
+        string? manufacturerKey,
+        CancellationToken cancellationToken);
+
+    // Title-only variant: searches title / title_prefix / title_phonetic and
+    // excludes `designers`. Used by callers whose contract is strictly machine-
+    // title resolution (getMachineByTitle grounding, TiltForumsGameMatcher) so
+    // a designer name never mis-grounds or outranks a title match.
+    Task<IReadOnlyList<MachineSearchHit>> SearchByTitleAsync(
         string query,
         int top,
         string? manufacturerKey,
@@ -55,4 +65,10 @@ public sealed record MachineSearchHit(
 
     // AI Search composite score (BM25 × scoring-profile boost). Used for
     // debug logging and eval; resolution order is determined by index rank.
-    double Score);
+    double Score,
+
+    // Credited designers from OPDB V2 enrichment (#611). Projected so
+    // callers like MachineSuggestService can recognize designer-matched hits
+    // as lexically on-topic alongside title matches. Null or empty when the
+    // machine has no credited designers in the index.
+    IReadOnlyList<string>? Designers = null);

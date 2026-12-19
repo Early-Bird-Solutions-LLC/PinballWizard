@@ -196,4 +196,59 @@ public sealed class MachineSuggestQueryNormalizerTests
         Assert.True(
             MachineSuggestQueryNormalizer.TitleMatchesQuery("Pinball Wizard", tokens));
     }
+
+    [Fact]
+    public void DesignersMatchQuery_ExactDesignerName_ReturnsTrue()
+    {
+        var tokens = MachineSuggestQueryNormalizer.Tokenize("Keith Elwin");
+
+        Assert.True(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Keith Elwin"], tokens));
+        Assert.False(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Pat Lawlor"], tokens));
+    }
+
+    [Fact]
+    public void DesignersMatchQuery_MidTypingPrefixAndQuestionFluff_ReturnsTrue()
+    {
+        var twoCharPrefixTokens = MachineSuggestQueryNormalizer.Tokenize("keith el");
+        Assert.True(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Keith Elwin"], twoCharPrefixTokens));
+
+        var threeCharPrefixTokens = MachineSuggestQueryNormalizer.Tokenize("keith elw");
+        Assert.True(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Keith Elwin"], threeCharPrefixTokens));
+
+        var questionTokens = MachineSuggestQueryNormalizer.Tokenize("games designed by steve ritchie");
+        Assert.Equal(["steve", "ritchie"], questionTokens);
+        Assert.True(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Steve Ritchie"], questionTokens));
+        Assert.False(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["George Gomez"], questionTokens));
+    }
+
+    [Fact]
+    public void DesignersMatchQuery_PartialFirstNameOverlapOnly_ReturnsFalse()
+    {
+        // "John Wick" shares only "john" with designer "John Borg", and
+        // "Steve Ritchie" shares only "steve" with "Steve Kordek". Requiring
+        // every query token to match one designer prevents title queries from
+        // pulling in unrelated designer matches (PR #1131 Bugbot).
+        var titleTokens = MachineSuggestQueryNormalizer.Tokenize("John Wick");
+        Assert.False(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["John Borg"], titleTokens));
+
+        var designerTokens = MachineSuggestQueryNormalizer.Tokenize("Steve Ritchie");
+        Assert.False(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Steve Kordek"], designerTokens));
+    }
+
+    [Fact]
+    public void DesignersMatchQuery_NullOrEmptyDesigners_ReturnsFalse()
+    {
+        var tokens = MachineSuggestQueryNormalizer.Tokenize("Keith Elwin");
+
+        Assert.False(MachineSuggestQueryNormalizer.DesignersMatchQuery(null, tokens));
+        Assert.False(MachineSuggestQueryNormalizer.DesignersMatchQuery([], tokens));
+    }
 }

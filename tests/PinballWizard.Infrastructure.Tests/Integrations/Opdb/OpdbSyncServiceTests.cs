@@ -143,6 +143,53 @@ public sealed class OpdbSyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task SyncAsync_V2Enrichment_BackfillsDesignersOnExistingMachineUpdate()
+    {
+        // Issue #611 backfill path: existing Cosmos machine records synced under V1
+        // had empty Designers; a re-sync with V2 enrichment populates them in place.
+        _opdbOptions.V2ExportUrl = "https://mp-data.sfo3.cdn.digitaloceanspaces.com/opdb-v2.json";
+        _handler.SetResponseFor("/latest-opdb.json", ExportEnvelope(
+            [MachineJson("GweeP-MW95j", manufacturer: "Stern Pinball, Inc.", name: "Godzilla (Pro)", commonName: "Godzilla")]));
+        _handler.SetResponseFor("/opdb-v2.json", """
+            {
+              "entries": [
+                {
+                  "opdbId": "GweeP-MW95j",
+                  "entryType": "machine",
+                  "people": [
+                    {"name": "Keith Elwin", "role": "design", "index": 0},
+                    {"name": "Zombie Yeti", "role": "art", "index": 1}
+                  ]
+                }
+              ]
+            }
+            """);
+
+        var existing = new Machine
+        {
+            Id = "GweeP-MW95j",
+            PartitionKey = "stern",
+            ManufacturerDisplayName = "Stern Pinball, Inc.",
+            Title = "Godzilla",
+            Designers = [],
+            FirstSeenAt = new DateTimeOffset(2024, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            LastSeenAt = new DateTimeOffset(2024, 1, 1, 0, 0, 0, TimeSpan.Zero),
+        };
+        _repository.GetByOpdbIdAsync("GweeP-MW95j", "stern", Arg.Any<CancellationToken>()).Returns(existing);
+
+        var sync = new OpdbSyncService(_client, _repository, _ingestionSources, _scrapeRuns, _titleLookups, NullLogger<OpdbSyncService>.Instance, scraperSettings: null, _time);
+        var result = await sync.SyncAsync(OpdbSyncMode.Apply, CancellationToken.None);
+
+        Assert.Equal(1, result.Updated);
+        await _repository.Received(1).UpsertAsync(
+            Arg.Is<Machine>(m =>
+                m.Id == "GweeP-MW95j"
+                && m.Designers.Count == 1
+                && m.Designers[0] == "Keith Elwin"),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task SyncAsync_ExistingMachine_MergesAndUpdates()
     {
         _handler.SetResponseFor("/latest-opdb.json", JsonArray(

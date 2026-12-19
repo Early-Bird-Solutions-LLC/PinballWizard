@@ -1,4 +1,5 @@
 using PinballWizard.Core.Domain;
+using PinballWizard.Infrastructure.Rag.Indexing;
 using Xunit;
 
 namespace PinballWizard.Infrastructure.Tests.Rag.Indexing;
@@ -130,6 +131,48 @@ public sealed class MachineSearchIndexProjectorTests
         var score = MachineCompleteness.Score(machine) / 6.0;
 
         Assert.InRange(score, 0.0, 1.0);
+    }
+
+    // ── Document projection (ToDocument) ─────────────────────────────────────
+
+    [Fact]
+    public void ToDocument_MachineWithDesigners_ProjectsDesignersAndAllTitleVariants()
+    {
+        var machine = BuildMachine(
+            year: 2021,
+            opdbSourceUrl: "https://opdb.org/machines/GweeP-MW95j",
+            themes: ["Monsters"],
+            designers: ["Keith Elwin"],
+            editions: [new MachineEdition { Name = "Pro" }]);
+
+        var doc = MachineSearchIndexProjector.ToDocument(machine);
+
+        Assert.Equal("GRBN-MQR4P",    doc.Id);
+        Assert.Equal("Godzilla",      doc.Title);
+        Assert.Equal("Godzilla",      doc.TitlePrefix);
+        Assert.Equal("Godzilla",      doc.TitlePhonetic);
+        Assert.Equal("Stern Pinball", doc.Manufacturer);
+        Assert.Equal("stern",         doc.ManufacturerKey);
+        Assert.Equal(["Keith Elwin"], doc.Designers);
+        Assert.Equal(["Monsters"],    doc.Themes);
+        Assert.Equal(2021,            doc.Year);
+        Assert.Equal(1.0,             doc.Completeness, precision: 9);
+    }
+
+    [Fact]
+    public void ToDocument_MachineWithoutDesigners_ProjectsEmptyDesignersAndLowerCompleteness()
+    {
+        var machine = BuildMachine(
+            year: 2021,
+            opdbSourceUrl: "https://opdb.org/machines/GweeP-MW95j",
+            themes: ["Monsters"],
+            designers: [],
+            editions: [new MachineEdition { Name = "Pro" }]);
+
+        var doc = MachineSearchIndexProjector.ToDocument(machine);
+
+        Assert.Empty(doc.Designers);
+        Assert.Equal(5.0 / 6.0, doc.Completeness, precision: 9);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

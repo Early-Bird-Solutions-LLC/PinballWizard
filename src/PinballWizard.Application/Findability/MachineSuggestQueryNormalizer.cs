@@ -56,6 +56,7 @@ public static class MachineSuggestQueryNormalizer
         "tournament", "mode", "modes", "multiball", "wizard",
         "similar", "games", "game", "machine", "machines",
         "pinball", "play", "playing", "playfield",
+        "designed", "designer", "designers",
     };
 
     // Intent words that are also legitimate machine-name tokens (Pinball Wizard).
@@ -70,6 +71,10 @@ public static class MachineSuggestQueryNormalizer
     // Minimum length for prefix matching while the user is still typing
     // the entity word ("transform" → Transformers).
     internal const int MinPrefixMatchLength = 3;
+
+    // Minimum length for the final token of a multi-token designer query
+    // ("keith el" → Keith Elwin) where earlier token(s) already narrow the match.
+    internal const int MinTrailingDesignerPrefixLength = 2;
 
     // Result of normalizing a suggest query: tokens for AI Search, plus
     // whether lexical title overlap must be enforced on hits.
@@ -173,6 +178,50 @@ public static class MachineSuggestQueryNormalizer
         }
 
         return false;
+    }
+
+    // True when a credited designer name matches EVERY normalized query token
+    // (exact token or prefix match — >= MinTrailingDesignerPrefixLength for the
+    // trailing token of a multi-token query like "keith el", >= MinPrefixMatchLength
+    // otherwise). Requiring all query tokens to match one designer keeps
+    // designer queries ("John Borg", "keith el", "games designed by steve ritchie")
+    // while ensuring a title query that shares only a first name ("John Wick")
+    // does not retain unrelated machines designed by John Borg (#611).
+    public static bool DesignersMatchQuery(
+        IReadOnlyList<string>? designers,
+        IReadOnlyList<string> queryTokens)
+    {
+        if (designers is null || designers.Count == 0 || queryTokens.Count == 0)
+            return false;
+
+        return designers
+            .Where(static d => !string.IsNullOrWhiteSpace(d))
+            .Select(TokenizeTitle)
+            .Where(static tokens => tokens.Count > 0)
+            .Any(tokens => AllTokensMatch(queryTokens, tokens));
+    }
+
+    private static bool AllTokensMatch(
+        IReadOnlyList<string> queryTokens,
+        List<string> candidateTokens)
+    {
+        var lastIndex = queryTokens.Count - 1;
+        for (var i = 0; i < queryTokens.Count; i++)
+        {
+            var q = queryTokens[i];
+            var minPrefix = queryTokens.Count > 1 && i == lastIndex
+                ? MinTrailingDesignerPrefixLength
+                : MinPrefixMatchLength;
+
+            if (!candidateTokens.Any(t =>
+                    string.Equals(q, t, StringComparison.Ordinal)
+                    || (q.Length >= minPrefix && t.StartsWith(q, StringComparison.Ordinal))))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     // Title-side tokenize: structural stopwords only — never strips intent

@@ -141,9 +141,9 @@ internal static class MachineSearchIndexSchema
                 IsFilterable = true,
             },
 
-            // designers — Collection(String). Empty in today's OPDB data (issue
-            // #611) but modeled now so the field exists when data arrives.
-            // Searchable for name-based designer queries.
+            // designers — Collection(String). Populated via Match Play OPDB V2
+            // enrichment (`people` with role == "design", #611). Searchable and
+            // retrievable for name-based designer queries.
             new(MachineSearchIndexFields.Designers,
                 SearchFieldDataType.Collection(SearchFieldDataType.String))
             {

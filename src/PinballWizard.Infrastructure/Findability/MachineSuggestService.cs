@@ -97,15 +97,18 @@ internal sealed class MachineSuggestService : IMachineSuggestService
             var hits = await _index.SearchAsync(
                 searchText, rawTop, manufacturerKey: null, cancellationToken).ConfigureAwait(false);
 
-            // Title post-filter (#785):
-            // Prefer lexical TitleMatchesQuery hits when any exist (drops BM25
-            // noise from question fluff matching Fore / Gofers / …). When none
-            // overlap, keep the raw hits — synonym / title_phonetic resolutions
-            // (AFM → Attack from Mars) have no lexical title overlap and must
-            // survive both bare typing AND question wrappers
-            // ("whats a good strategy for afm") — #785 Bugbot High.
+            // Title / designer post-filter (#785, #611):
+            // Prefer hits whose title OR credited designer matches the query
+            // tokens (drops BM25 noise from question fluff matching Fore /
+            // Gofers / … while preserving designer queries like "John Borg"
+            // even when another machine's title shares a first name like
+            // "John Wick"). When none overlap, keep the raw hits — synonym /
+            // title_phonetic resolutions (AFM → Attack from Mars) have no
+            // lexical overlap and must survive both bare typing AND question
+            // wrappers ("whats a good strategy for afm") — #785 Bugbot High.
             var lexical = hits
-                .Where(h => MachineSuggestQueryNormalizer.TitleMatchesQuery(h.Title, queryTokens))
+                .Where(h => MachineSuggestQueryNormalizer.TitleMatchesQuery(h.Title, queryTokens)
+                         || MachineSuggestQueryNormalizer.DesignersMatchQuery(h.Designers, queryTokens))
                 .ToList();
             IReadOnlyList<MachineSearchHit> forCollapse = lexical.Count > 0 ? lexical : hits;
 

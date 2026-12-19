@@ -44,4 +44,11 @@ internal sealed class MachineSearchResultDocument
     // reroute resolution logic but helps operators diagnose disambiguation.
     [JsonPropertyName(MachineSearchIndexFields.Year)]
     public int? Year { get; set; }
+
+    // Credited designers populated via OPDB V2 enrichment (#611). Projected so
+    // MachineSuggestService can keep designer-matched hits during lexical
+    // post-filtering. Nullable for backward compatibility with documents
+    // indexed before OPDB V2 enrichment.
+    [JsonPropertyName(MachineSearchIndexFields.Designers)]
+    public List<string>? Designers { get; set; }
 }

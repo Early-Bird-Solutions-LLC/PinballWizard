@@ -12,10 +12,10 @@ namespace PinballWizard.Infrastructure.Rag.Retrieval;
 // to resolve getMachineByTitle queries that miss all Cosmos point-read paths.
 //
 // QUERY STRATEGY — single simple query, no Lucene fuzzy:
-//   QueryType=Simple, SearchFields=[title, title_prefix, title_phonetic],
+//   QueryType=Simple, SearchFields=[title, title_prefix, title_phonetic, designers],
 //   ScoringProfile=machine-content-intrinsic.
 //
-//   One query covers all five findability categories:
+//   One query covers all findability categories:
 //     - Synonyms / abbreviations : synonym map fires on `title` under Simple
 //       ("MM"→"Medieval Madness", "AFM"→"Attack from Mars", "Wonka"→Willy Wonka)
 //     - Partial / subtitle       : BM25 on `title` matches substrings
@@ -24,6 +24,10 @@ namespace PinballWizard.Infrastructure.Rag.Retrieval;
 //       ("Medie"→"Medieval Madness")
 //     - Phonetic typos           : doubleMetaphone `title_phonetic` matches homophones
 //       ("Godzila"→"Godzilla", "Houdinni"→"Houdini", "Mideval Madness"→"Medieval Madness")
+//     - Designer credits (#611)  : BM25 on `designers` resolves designer queries
+//       ("Keith Elwin", "Pat Lawlor", "Steve Ritchie", "Brian Eddy", "George Gomez").
+//       Title matches naturally outrank accidental single-token designer collisions
+//       because titles score across three fields vs `designers`'s single field.
 //     - Content-intrinsic ranking: scoring-profile magnitude(completeness)+freshness
 //       ranks richer records higher when text relevance ties ("Godzilla"→Stern 2021>Sega 1998)
 //
@@ -51,10 +55,25 @@ public sealed class AiSearchMachineIndex : IMachineSearchIndex
         _logger = logger;
     }
 
-    public async Task<IReadOnlyList<MachineSearchHit>> SearchAsync(
+    public Task<IReadOnlyList<MachineSearchHit>> SearchAsync(
         string query,
         int top,
         string? manufacturerKey,
+        CancellationToken cancellationToken)
+        => ExecuteSearchAsync(query, top, manufacturerKey, includeDesigners: true, cancellationToken);
+
+    public Task<IReadOnlyList<MachineSearchHit>> SearchByTitleAsync(
+        string query,
+        int top,
+        string? manufacturerKey,
+        CancellationToken cancellationToken)
+        => ExecuteSearchAsync(query, top, manufacturerKey, includeDesigners: false, cancellationToken);
+
+    private async Task<IReadOnlyList<MachineSearchHit>> ExecuteSearchAsync(
+        string query,
+        int top,
+        string? manufacturerKey,
+        bool includeDesigners,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
@@ -63,7 +82,7 @@ public sealed class AiSearchMachineIndex : IMachineSearchIndex
         var stopwatch = Stopwatch.StartNew();
         try
         {
-            var options = BuildSearchOptions(top, manufacturerKey);
+            var options = BuildSearchOptions(top, manufacturerKey, includeDesigners);
 
             // SearchAsync<T> deserializes the selected fields from the index
             // response into MachineSearchResultDocument via STJ. The generic
@@ -82,8 +101,8 @@ public sealed class AiSearchMachineIndex : IMachineSearchIndex
             }
 
             _logger.LogDebug(
-                "Machine search: query='{Query}' top={Top} hits={HitCount}",
-                LogSanitizer.ForLog(query), top, hits.Count);
+                "Machine search: query='{Query}' top={Top} includeDesigners={IncludeDesigners} hits={HitCount}",
+                LogSanitizer.ForLog(query), top, includeDesigners, hits.Count);
 
             return hits;
         }
@@ -98,14 +117,17 @@ public sealed class AiSearchMachineIndex : IMachineSearchIndex
     // Builds the SearchOptions for a simple-mode machine-index query.
     // Exposed as internal static so AiSearchMachineIndexTests can pin the
     // field selection, scoring profile, and query type without a live client.
-    internal static SearchOptions BuildSearchOptions(int top, string? manufacturerKey)
+    internal static SearchOptions BuildSearchOptions(
+        int top,
+        string? manufacturerKey,
+        bool includeDesigners = true)
     {
         var options = new SearchOptions
         {
             // Simple query type: enables BM25 on `title` (with synonym-map expansion),
-            // edge-n-gram on `title_prefix` (prefix/typeahead), and doubleMetaphone on
-            // `title_phonetic` (phonetic typo tolerance). The three-field combination
-            // handles all five findability categories in a single round-trip.
+            // edge-n-gram on `title_prefix` (prefix/typeahead), doubleMetaphone on
+            // `title_phonetic` (phonetic typo tolerance), and optionally BM25 on
+            // `designers` (designer-credit lookup, #611) in a single round-trip.
             // QueryType is Simple (the default) — stated explicitly so intent is clear.
             QueryType = SearchQueryType.Simple,
 
@@ -125,20 +147,29 @@ public sealed class AiSearchMachineIndex : IMachineSearchIndex
                 MachineSearchIndexFields.ManufacturerKey,
                 MachineSearchIndexFields.GroupId,
                 MachineSearchIndexFields.Year,
+                MachineSearchIndexFields.Designers,
             },
 
             SearchFields =
             {
-                // title: standard analyzer + synonym map — abbreviations, full-text BM25.
+                // title: ASCII-fold analyzer + synonym map — abbreviations, full-text BM25.
                 MachineSearchIndexFields.Title,
 
-                // title_prefix: edge-n-gram — prefix/typeahead without wildcard syntax.
+                // title_prefix: edge-n-gram + ASCII-fold — prefix/typeahead without wildcard syntax.
                 MachineSearchIndexFields.TitlePrefix,
 
                 // title_phonetic: doubleMetaphone — phonetic typo tolerance.
                 MachineSearchIndexFields.TitlePhonetic,
             },
         };
+
+        if (includeDesigners)
+        {
+            // designers: Collection(String) populated via OPDB V2 enrichment (#611) —
+            // included for general findability (suggest, eval) and omitted by
+            // title-only callers (getMachineByTitle, TiltForumsGameMatcher).
+            options.SearchFields.Add(MachineSearchIndexFields.Designers);
+        }
 
         if (!string.IsNullOrWhiteSpace(manufacturerKey))
         {
@@ -167,6 +198,7 @@ public sealed class AiSearchMachineIndex : IMachineSearchIndex
             ManufacturerKey: doc.ManufacturerKey,
             GroupId: doc.GroupId,
             Year: doc.Year,
-            Score: score);
+            Score: score,
+            Designers: doc.Designers is { Count: > 0 } ? doc.Designers.AsReadOnly() : []);
     }
 }

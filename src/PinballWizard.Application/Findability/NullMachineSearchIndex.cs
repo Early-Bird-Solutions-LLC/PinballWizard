@@ -16,4 +16,11 @@ public sealed class NullMachineSearchIndex : IMachineSearchIndex
         string? manufacturerKey,
         CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<MachineSearchHit>>([]);
+
+    public Task<IReadOnlyList<MachineSearchHit>> SearchByTitleAsync(
+        string query,
+        int top,
+        string? manufacturerKey,
+        CancellationToken cancellationToken)
+        => Task.FromResult<IReadOnlyList<MachineSearchHit>>([]);
 }

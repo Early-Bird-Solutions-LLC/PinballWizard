@@ -146,7 +146,9 @@ public static class TiltForumsGameMatcher
         IReadOnlyList<MachineSearchHit> hits;
         try
         {
-            hits = await machineSearchIndex.SearchAsync(
+            // Title-only search: rulesheet titles must never be displaced by
+            // a designer-credit match before ConfirmTitleMatch runs (#611).
+            hits = await machineSearchIndex.SearchByTitleAsync(
                 gameTitle, MachineIndexTopHits, manufacturerKey, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
