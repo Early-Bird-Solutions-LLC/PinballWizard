@@ -78,22 +78,20 @@ public sealed class FindabilityDatasetContractTests
         // Issue #611: designer probes were deferred until OPDB V2 populated
         // `designers` and the machine index searched them. Pin that designer
         // probes remain present in the judged dataset.
-        var designerProbeCount = 0;
-        foreach (var trimmed in File.ReadAllLines(DatasetPath()).Select(static line => line.Trim()))
-        {
-            if (trimmed.Length == 0 || trimmed.StartsWith('#'))
-                continue;
-
-            using var doc = JsonDocument.Parse(trimmed);
-            if (doc.RootElement.TryGetProperty("category", out var cat)
-                && string.Equals(cat.GetString(), "designer", StringComparison.OrdinalIgnoreCase))
-            {
-                designerProbeCount++;
-            }
-        }
+        var designerProbeCount = File.ReadAllLines(DatasetPath())
+            .Select(static line => line.Trim())
+            .Where(static line => line.Length > 0 && !line.StartsWith('#'))
+            .Count(IsDesignerProbeLine);
 
         Assert.True(
             designerProbeCount >= 5,
             $"Expected at least 5 designer probes in findability.v1.jsonl (#611); found {designerProbeCount}.");
+    }
+
+    private static bool IsDesignerProbeLine(string jsonLine)
+    {
+        using var doc = JsonDocument.Parse(jsonLine);
+        return doc.RootElement.TryGetProperty("category", out var cat)
+            && string.Equals(cat.GetString(), "designer", StringComparison.OrdinalIgnoreCase);
     }
 }

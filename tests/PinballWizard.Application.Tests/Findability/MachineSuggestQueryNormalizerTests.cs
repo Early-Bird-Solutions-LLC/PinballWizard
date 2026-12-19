@@ -211,11 +211,16 @@ public sealed class MachineSuggestQueryNormalizerTests
     [Fact]
     public void DesignersMatchQuery_MidTypingPrefixAndQuestionFluff_ReturnsTrue()
     {
-        var prefixTokens = MachineSuggestQueryNormalizer.Tokenize("keith elw");
+        var twoCharPrefixTokens = MachineSuggestQueryNormalizer.Tokenize("keith el");
         Assert.True(
-            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Keith Elwin"], prefixTokens));
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Keith Elwin"], twoCharPrefixTokens));
 
-        var questionTokens = MachineSuggestQueryNormalizer.Tokenize("best games by steve ritchie");
+        var threeCharPrefixTokens = MachineSuggestQueryNormalizer.Tokenize("keith elw");
+        Assert.True(
+            MachineSuggestQueryNormalizer.DesignersMatchQuery(["Keith Elwin"], threeCharPrefixTokens));
+
+        var questionTokens = MachineSuggestQueryNormalizer.Tokenize("games designed by steve ritchie");
+        Assert.Equal(["steve", "ritchie"], questionTokens);
         Assert.True(
             MachineSuggestQueryNormalizer.DesignersMatchQuery(["Steve Ritchie"], questionTokens));
         Assert.False(
