@@ -204,6 +204,7 @@ public sealed class MachineSuggestServiceTests
         Assert.Equal(3, result.Count);
         Assert.Equal("Metallica", result[0].Title);
         Assert.Equal("Guardians of the Galaxy", result[1].Title);
+        Assert.Equal("John Wick", result[2].Title);
     }
 
     [Fact]

@@ -56,6 +56,21 @@ public sealed class AiSearchMachineIndexTests
     }
 
     [Fact]
+    public void BuildSearchOptions_IncludeDesignersFalse_ExcludesDesignersFromSearchFields()
+    {
+        // Title-only callers (getMachineByTitle, TiltForumsGameMatcher) must not
+        // match designer credits — pin that includeDesigners=false omits designers
+        // while retaining all three title fields (#611).
+        var options = AiSearchMachineIndex.BuildSearchOptions(
+            top: 5, manufacturerKey: null, includeDesigners: false);
+
+        Assert.Contains(MachineSearchIndexFields.Title,         options.SearchFields);
+        Assert.Contains(MachineSearchIndexFields.TitlePrefix,   options.SearchFields);
+        Assert.Contains(MachineSearchIndexFields.TitlePhonetic, options.SearchFields);
+        Assert.DoesNotContain(MachineSearchIndexFields.Designers, options.SearchFields);
+    }
+
+    [Fact]
     public void BuildSearchOptions_Select_ContainsAllRequiredFields()
     {
         // The Select list must include every field MachineSearchResultDocument

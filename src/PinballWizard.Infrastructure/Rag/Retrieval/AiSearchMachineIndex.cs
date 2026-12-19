@@ -55,10 +55,25 @@ public sealed class AiSearchMachineIndex : IMachineSearchIndex
         _logger = logger;
     }
 
-    public async Task<IReadOnlyList<MachineSearchHit>> SearchAsync(
+    public Task<IReadOnlyList<MachineSearchHit>> SearchAsync(
         string query,
         int top,
         string? manufacturerKey,
+        CancellationToken cancellationToken)
+        => ExecuteSearchAsync(query, top, manufacturerKey, includeDesigners: true, cancellationToken);
+
+    public Task<IReadOnlyList<MachineSearchHit>> SearchByTitleAsync(
+        string query,
+        int top,
+        string? manufacturerKey,
+        CancellationToken cancellationToken)
+        => ExecuteSearchAsync(query, top, manufacturerKey, includeDesigners: false, cancellationToken);
+
+    private async Task<IReadOnlyList<MachineSearchHit>> ExecuteSearchAsync(
+        string query,
+        int top,
+        string? manufacturerKey,
+        bool includeDesigners,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
@@ -67,7 +82,7 @@ public sealed class AiSearchMachineIndex : IMachineSearchIndex
         var stopwatch = Stopwatch.StartNew();
         try
         {
-            var options = BuildSearchOptions(top, manufacturerKey);
+            var options = BuildSearchOptions(top, manufacturerKey, includeDesigners);
 
             // SearchAsync<T> deserializes the selected fields from the index
             // response into MachineSearchResultDocument via STJ. The generic
@@ -86,8 +101,8 @@ public sealed class AiSearchMachineIndex : IMachineSearchIndex
             }
 
             _logger.LogDebug(
-                "Machine search: query='{Query}' top={Top} hits={HitCount}",
-                LogSanitizer.ForLog(query), top, hits.Count);
+                "Machine search: query='{Query}' top={Top} includeDesigners={IncludeDesigners} hits={HitCount}",
+                LogSanitizer.ForLog(query), top, includeDesigners, hits.Count);
 
             return hits;
         }
@@ -102,14 +117,17 @@ public sealed class AiSearchMachineIndex : IMachineSearchIndex
     // Builds the SearchOptions for a simple-mode machine-index query.
     // Exposed as internal static so AiSearchMachineIndexTests can pin the
     // field selection, scoring profile, and query type without a live client.
-    internal static SearchOptions BuildSearchOptions(int top, string? manufacturerKey)
+    internal static SearchOptions BuildSearchOptions(
+        int top,
+        string? manufacturerKey,
+        bool includeDesigners = true)
     {
         var options = new SearchOptions
         {
             // Simple query type: enables BM25 on `title` (with synonym-map expansion),
             // edge-n-gram on `title_prefix` (prefix/typeahead), doubleMetaphone on
-            // `title_phonetic` (phonetic typo tolerance), and BM25 on `designers`
-            // (designer-credit lookup, #611) in a single round-trip.
+            // `title_phonetic` (phonetic typo tolerance), and optionally BM25 on
+            // `designers` (designer-credit lookup, #611) in a single round-trip.
             // QueryType is Simple (the default) — stated explicitly so intent is clear.
             QueryType = SearchQueryType.Simple,
 
@@ -142,13 +160,16 @@ public sealed class AiSearchMachineIndex : IMachineSearchIndex
 
                 // title_phonetic: doubleMetaphone — phonetic typo tolerance.
                 MachineSearchIndexFields.TitlePhonetic,
-
-                // designers: Collection(String) populated via OPDB V2 enrichment (#611) —
-                // enables designer-based findability without regressing title precision
-                // (titles still score across three fields vs designers' single field).
-                MachineSearchIndexFields.Designers,
             },
         };
+
+        if (includeDesigners)
+        {
+            // designers: Collection(String) populated via OPDB V2 enrichment (#611) —
+            // included for general findability (suggest, eval) and omitted by
+            // title-only callers (getMachineByTitle, TiltForumsGameMatcher).
+            options.SearchFields.Add(MachineSearchIndexFields.Designers);
+        }
 
         if (!string.IsNullOrWhiteSpace(manufacturerKey))
         {

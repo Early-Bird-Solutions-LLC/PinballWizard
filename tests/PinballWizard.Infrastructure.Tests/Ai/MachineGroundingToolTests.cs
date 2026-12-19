@@ -2174,7 +2174,7 @@ public sealed class MachineGroundingToolTests
             .Returns(ToAsyncEnumerable(Array.Empty<Machine>()));
 
         var searchIndex = Substitute.For<IMachineSearchIndex>();
-        searchIndex.SearchAsync("Godzilla", Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        searchIndex.SearchByTitleAsync("Godzilla", Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(new List<MachineSearchHit>
             {
                 new("GRBN-STERN", "Godzilla", "Stern Pinball", "stern", "GRBN", 2021, 0.95),
@@ -2188,6 +2188,9 @@ public sealed class MachineGroundingToolTests
         Assert.Equal("GRBN-STERN", result!.OpdbId);
         Assert.Single(result.TitleCollisions);
         Assert.Equal("GZLA-SEGA", result.TitleCollisions[0].OpdbId);
+        // Grounding is title-only: must use SearchByTitleAsync, never the designer-inclusive SearchAsync (#611).
+        await searchIndex.DidNotReceive().SearchAsync(
+            Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -2205,7 +2208,7 @@ public sealed class MachineGroundingToolTests
             .Returns(ToAsyncEnumerable(Array.Empty<Machine>()));
 
         var searchIndex = Substitute.For<IMachineSearchIndex>();
-        searchIndex.SearchAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        searchIndex.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(new List<MachineSearchHit>());
 
         var tool = new MachineGroundingTool(repo, lookups, NullLogger<MachineGroundingTool>.Instance, searchIndex);
@@ -2237,7 +2240,7 @@ public sealed class MachineGroundingToolTests
             .Returns((Machine?)null);
 
         var searchIndex = Substitute.For<IMachineSearchIndex>();
-        searchIndex.SearchAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        searchIndex.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(new List<MachineSearchHit>
             {
                 new("GYWBZ-MkPrr", "Willy Wonka & The Chocolate Factory", "Jersey Jack Pinball", "jjp", "GYWBZ", 2019, 0.9),
@@ -2280,7 +2283,7 @@ public sealed class MachineGroundingToolTests
             .Returns(ToAsyncEnumerable(Array.Empty<Machine>()));
 
         var searchIndex = Substitute.For<IMachineSearchIndex>();
-        searchIndex.SearchAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        searchIndex.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("simulated AI Search transport failure"));
 
         var tool = new MachineGroundingTool(repo, lookups, NullLogger<MachineGroundingTool>.Instance, searchIndex);

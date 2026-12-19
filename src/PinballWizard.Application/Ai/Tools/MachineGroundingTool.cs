@@ -778,9 +778,11 @@ public sealed class MachineGroundingTool
                 // Request enough hits to populate the primary + MaxFuzzyCollisionGroups
                 // distinct groups, with headroom for same-group duplicates that get
                 // filtered. Top=MaxFuzzyCollisionGroups+4 keeps the request bounded.
+                // Use SearchByTitleAsync (title-only) so getMachineByTitle never returns
+                // a designer-matched hit as a confident title resolution (#611).
                 var top = MaxFuzzyCollisionGroups + 4;
                 var hits = await _machineSearchIndex
-                    .SearchAsync(title, top, manufacturerKey: null, cancellationToken)
+                    .SearchByTitleAsync(title, top, manufacturerKey: null, cancellationToken)
                     .ConfigureAwait(false);
 
                 if (hits.Count == 0)

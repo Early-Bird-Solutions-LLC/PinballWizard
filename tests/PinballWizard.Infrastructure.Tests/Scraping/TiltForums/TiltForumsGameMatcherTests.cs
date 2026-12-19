@@ -29,7 +29,7 @@ public sealed class TiltForumsGameMatcherTests
     private static IMachineSearchIndex FakeIndex(params MachineSearchHit[] hits)
     {
         var idx = Substitute.For<IMachineSearchIndex>();
-        idx.SearchAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        idx.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
            .Returns(hits);
         return idx;
     }
@@ -182,6 +182,8 @@ public sealed class TiltForumsGameMatcherTests
 
         Assert.Equal(TiltForumsGameMatchStatus.Resolved, result.Status);
         Assert.False(result.ResolvedViaFuzzy);
+        await index.DidNotReceive().SearchByTitleAsync(
+            Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
         await index.DidNotReceive().SearchAsync(
             Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
     }
@@ -268,7 +270,9 @@ public sealed class TiltForumsGameMatcherTests
 
         Assert.Equal(TiltForumsGameMatchStatus.NoMatchInManufacturerPartition, result.Status);
         Assert.Empty(result.Machines);
-        await index.Received(1).SearchAsync("Weird Al", 5, "multimorphic", Arg.Any<CancellationToken>());
+        await index.Received(1).SearchByTitleAsync("Weird Al", 5, "multimorphic", Arg.Any<CancellationToken>());
+        await index.DidNotReceive().SearchAsync(
+            Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -342,7 +346,7 @@ public sealed class TiltForumsGameMatcherTests
             .Returns(ToAsyncEnumerable(Array.Empty<Machine>()));
 
         var index = Substitute.For<IMachineSearchIndex>();
-        index.SearchAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        index.SearchByTitleAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
              .ThrowsAsync(new InvalidOperationException("transport failure"));
 
         var result = await TiltForumsGameMatcher.ResolveAsync(
@@ -424,7 +428,7 @@ public sealed class TiltForumsGameMatcherTests
         repo.GetByOpdbIdAsync("Gxxx-1", "stern", Arg.Any<CancellationToken>()).Returns(machine);
         repo.GetSiblingsByGroupIdAsync("Gxxx", Arg.Any<CancellationToken>()).Returns(ToAsyncEnumerable([machine]));
         var index = Substitute.For<IMachineSearchIndex>();
-        index.SearchAsync(query, Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        index.SearchByTitleAsync(query, Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
              .Returns(new[] { new MachineSearchHit("Gxxx-1", machineTitle, "Stern Pinball", "stern", "Gxxx", 2020, 10.0) });
 
         var result = await TiltForumsGameMatcher.ResolveAsync(repo, index, query, manufacturerHeaderText: null, CancellationToken.None);
