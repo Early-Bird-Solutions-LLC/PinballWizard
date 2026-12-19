@@ -37,6 +37,60 @@ public sealed class MachineTitleLookupTests
         Assert.ThrowsAny<ArgumentException>(() => MachineTitleLookup.NormalizeTitle(input!));
     }
 
+    [Theory]
+    [InlineData("Dungeons & Dragons", "dungeons & dragons")]
+    [InlineData("Dungeons and Dragons", "dungeons and dragons")]
+    public void NormalizeTitle_PreservesConnectiveSpelling_OptionBContract(string input, string expected)
+    {
+        // ADR-0070 (Option B): NormalizeTitle is intentionally untouched so existing
+        // Cosmos partition keys require no migration; "&" ↔ "and" parity is provided
+        // via additive connective-variant rows written during OPDB sync.
+        Assert.Equal(expected, MachineTitleLookup.NormalizeTitle(input));
+    }
+
+    [Fact]
+    public void GenerateConnectiveVariants_AndSpelledOut_YieldsAmpersandVariant()
+    {
+        var variants = MachineTitleLookup.GenerateConnectiveVariants("Dungeons and Dragons");
+        Assert.Equal(["Dungeons & Dragons"], variants);
+    }
+
+    [Fact]
+    public void GenerateConnectiveVariants_Ampersand_YieldsAndVariant()
+    {
+        var variants = MachineTitleLookup.GenerateConnectiveVariants("Willy Wonka & The Chocolate Factory");
+        Assert.Equal(["Willy Wonka and The Chocolate Factory"], variants);
+    }
+
+    [Fact]
+    public void GenerateConnectiveVariants_UppercaseAnd_YieldsAmpersandVariant()
+    {
+        var variants = MachineTitleLookup.GenerateConnectiveVariants("Dungeons AND Dragons");
+        Assert.Equal(["Dungeons & Dragons"], variants);
+    }
+
+    [Fact]
+    public void GenerateConnectiveVariants_MixedConnectives_YieldsBothUniformVariants()
+    {
+        var variants = MachineTitleLookup.GenerateConnectiveVariants("Tom & Jerry and Friends");
+        Assert.Equal(["Tom & Jerry & Friends", "Tom and Jerry and Friends"], variants);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("Sandman")]
+    [InlineData("AT&T")]
+    [InlineData("D&D")]
+    [InlineData("Stranger Things")]
+    public void GenerateConnectiveVariants_NoStandaloneConnective_YieldsEmpty(string? input)
+    {
+        // Must NOT rewrite "and"/"&" embedded inside a word or acronym
+        // (Sandman, AT&T, D&D) or emit variants when no standalone connective exists.
+        Assert.Empty(MachineTitleLookup.GenerateConnectiveVariants(input));
+    }
+
     [Fact]
     public void UpsertEntry_AddsNewPair()
     {

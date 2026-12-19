@@ -497,31 +497,53 @@ public sealed class OpdbSyncService : IOpdbSyncService
                                 continue;
                             }
 
-                            // Read-modify-write the shorter game's lookup row.
-                            var shorterRow = await _titleLookups.GetByTitleAsync(collision.ShorterTitle, cancellationToken).ConfigureAwait(false);
-                            if (shorterRow is null)
+                            // Enrich both the canonical shorter-title lookup row AND its "&"/"and"
+                            // connective variant row(s) (ADR-0070) so a query like
+                            // getMachineByTitle("Dungeons and Dragons") resolves on the first
+                            // point-read with the exact same TitleCollisions as "Dungeons & Dragons".
+                            foreach (var shorterTitle in ExpandLookupTitles(collision.ShorterTitle))
                             {
-                                _logger.LogWarning(
-                                    "OPDB sync phase (f): no lookup row found for shorter title '{ShorterTitle}' (GroupId {ShorterGroupId}); pair skipped.",
-                                    collision.ShorterTitle, collision.ShorterGroupId);
-                                continue;
+                                try
+                                {
+                                    // Read-modify-write the shorter game's lookup row.
+                                    var shorterRow = await _titleLookups.GetByTitleAsync(shorterTitle, cancellationToken).ConfigureAwait(false);
+                                    if (shorterRow is null)
+                                    {
+                                        _logger.LogWarning(
+                                            "OPDB sync phase (f): no lookup row found for shorter title '{ShorterTitle}' (GroupId {ShorterGroupId}); pair skipped.",
+                                            shorterTitle, collision.ShorterGroupId);
+                                        continue;
+                                    }
+
+                                    // Add each longer-game machine entry; UpsertEntry is idempotent.
+                                    for (var i = 0; i < longerRow.OpdbIds.Count; i++)
+                                    {
+                                        var mfr = longerRow.Manufacturers[i];
+                                        IReadOnlyList<string> matchTokens = longerRow.MatchTokens?[i]
+                                            ?? OpdbMachineMapper.GetMatchTokens(mfr);
+                                        shorterRow.UpsertEntry(longerRow.OpdbIds[i], mfr, matchTokens);
+                                    }
+
+                                    shorterRow.LastSyncedUtc = supersetNow;
+                                    await _titleLookups.UpsertAsync(shorterRow, cancellationToken).ConfigureAwait(false);
+
+                                    _logger.LogDebug(
+                                        "OPDB sync phase (f): registered '{LongerTitle}' ({LongerGroupId}) into lookup row for '{ShorterTitle}'.",
+                                        collision.LongerTitle, collision.LongerGroupId, shorterTitle);
+                                }
+                                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                                {
+                                    throw;
+                                }
+                                catch (Exception ex) when (ex is CosmosException or HttpRequestException
+                                                               or OperationCanceledException or InvalidOperationException)
+                                {
+                                    _logger.LogWarning(
+                                        ex,
+                                        "OPDB sync phase (f): failed to register superset collision '{ShorterTitle}' ← '{LongerTitle}'; target row skipped. Will retry on next sync.",
+                                        shorterTitle, collision.LongerTitle);
+                                }
                             }
-
-                            // Add each longer-game machine entry; UpsertEntry is idempotent.
-                            for (var i = 0; i < longerRow.OpdbIds.Count; i++)
-                            {
-                                var mfr = longerRow.Manufacturers[i];
-                                IReadOnlyList<string> matchTokens = longerRow.MatchTokens?[i]
-                                    ?? OpdbMachineMapper.GetMatchTokens(mfr);
-                                shorterRow.UpsertEntry(longerRow.OpdbIds[i], mfr, matchTokens);
-                            }
-
-                            shorterRow.LastSyncedUtc = supersetNow;
-                            await _titleLookups.UpsertAsync(shorterRow, cancellationToken).ConfigureAwait(false);
-
-                            _logger.LogDebug(
-                                "OPDB sync phase (f): registered '{LongerTitle}' ({LongerGroupId}) into lookup row for '{ShorterTitle}'.",
-                                collision.LongerTitle, collision.LongerGroupId, collision.ShorterTitle);
                         }
                         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                         {
@@ -741,6 +763,36 @@ public sealed class OpdbSyncService : IOpdbSyncService
                         "(old partition '{OldPartition}' → current partition '{CurrentPartition}').",
                         candidate.Id, candidate.PartitionKey, currentPartitionKey);
                     cleaned++;
+
+                    // Clean up stale manufacturer-qualified lookup rows (canonical + "&"/"and"
+                    // connective variants, ADR-0070) for tokens belonging only to the old
+                    // manufacturer partition. Phase (c)/(d) rows share the bare/edition key and
+                    // were already updated in-place to the current manufacturer.
+                    if (!string.IsNullOrWhiteSpace(candidate.Title))
+                    {
+                        var currentTokens = new HashSet<string>(
+                            OpdbMachineMapper.GetMatchTokens(currentPartitionKey),
+                            StringComparer.OrdinalIgnoreCase);
+                        var purgeNow = _timeProvider.GetUtcNow();
+
+                        foreach (var oldMfrToken in OpdbMachineMapper.GetMatchTokens(candidate.PartitionKey))
+                        {
+                            if (string.IsNullOrWhiteSpace(oldMfrToken) || currentTokens.Contains(oldMfrToken))
+                            {
+                                continue;
+                            }
+
+                            foreach (var staleLookupTitle in ExpandLookupTitles($"{oldMfrToken} {candidate.Title}"))
+                            {
+                                await RemoveMachineFromLookupTitleAsync(
+                                    candidate.Id,
+                                    staleLookupTitle,
+                                    purgeNow,
+                                    contextDescription: $"stale old-partition '{candidate.PartitionKey}' manufacturer lookup '{staleLookupTitle}'",
+                                    cancellationToken).ConfigureAwait(false);
+                            }
+                        }
+                    }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -772,27 +824,32 @@ public sealed class OpdbSyncService : IOpdbSyncService
 
     /// <summary>
     /// Maintains the <c>machine_title_lookups</c> materialized view per
-    /// ADR-0025 § 4. Two behaviors:
+    /// ADR-0025 § 4 and ADR-0070 (Option B connective-variant lookup keys).
+    /// Two behaviors:
     /// <list type="number">
-    ///   <item>Rename — when <paramref name="priorTitle"/> normalizes to
-    ///     a different value than <paramref name="newTitle"/>, the
-    ///     <c>(machineId, manufacturer)</c> entry is removed from the
-    ///     OLD lookup row (and the row deleted if it becomes empty).</item>
-    ///   <item>Always — the NEW lookup row is read-modify-written so this
-    ///     machine's entry is present (and the LastSyncedUtc audit
-    ///     timestamp refreshed).</item>
+    ///   <item>Rename — when <paramref name="priorTitle"/> produces any
+    ///     normalized key (canonical or <c>&amp;</c>↔<c>and</c> variant)
+    ///     not present in <paramref name="newTitle"/>'s expanded key set,
+    ///     the <c>(machineId, manufacturer)</c> entry is removed from each
+    ///     superseded OLD lookup row (and the row deleted if empty). A pure
+    ///     <c>&amp;</c>↔<c>and</c> spelling flip yields an empty difference
+    ///     set so neither row is spuriously deleted.</item>
+    ///   <item>Always — every NEW lookup row (canonical plus any
+    ///     <c>&amp;</c>↔<c>and</c> connective variants from
+    ///     <see cref="MachineTitleLookup.GenerateConnectiveVariants"/>) is
+    ///     read-modify-written so this machine's entry is present (and the
+    ///     LastSyncedUtc audit timestamp refreshed).</item>
     /// </list>
     /// </summary>
     /// <remarks>
-    /// Per-step exceptions are caught and logged at warning, not
+    /// Per-key exceptions are caught and logged at warning, not
     /// rethrown — the canonical machine row has already landed by the
     /// time this helper runs, and a stale or missing lookup row is
     /// recoverable by:
     /// <list type="bullet">
     ///   <item><c>MachineGroundingTool.GetMachineByTitleAsync</c>'s
-    ///     cross-partition fallback (the pre-PR-5 path, retained as a
-    ///     warning-logged fallback) — the user query still resolves,
-    ///     just slower.</item>
+    ///     transitional connective-variant retry and cross-partition
+    ///     fallback — the user query still resolves, just slower.</item>
     ///   <item>The next OPDB sync iteration, which RMW's the row and
     ///     converges automatically.</item>
     /// </list>
@@ -818,77 +875,124 @@ public sealed class OpdbSyncService : IOpdbSyncService
             return;
         }
 
-        var newNormalized = MachineTitleLookup.NormalizeTitle(newTitle);
+        var newTitles = ExpandLookupTitles(newTitle);
+        var newNormalizedKeys = new HashSet<string>(
+            newTitles.Select(MachineTitleLookup.NormalizeTitle),
+            StringComparer.Ordinal);
 
-        // Rename detection: if the prior normalized title differs, remove
-        // the (machineId, manufacturer) entry from the OLD lookup row.
+        // Rename detection: remove the machine entry from any prior canonical
+        // or connective-variant key not retained by the new title's key set.
         if (!string.IsNullOrWhiteSpace(priorTitle))
         {
-            var priorNormalized = MachineTitleLookup.NormalizeTitle(priorTitle);
-            if (!string.Equals(priorNormalized, newNormalized, StringComparison.Ordinal))
+            foreach (var oldTitle in ExpandLookupTitles(priorTitle))
             {
-                try
+                var oldNormalized = MachineTitleLookup.NormalizeTitle(oldTitle);
+                if (newNormalizedKeys.Contains(oldNormalized))
                 {
-                    var oldLookup = await _titleLookups.GetByTitleAsync(priorTitle, cancellationToken).ConfigureAwait(false);
-                    if (oldLookup is not null && oldLookup.RemoveEntry(machineId))
-                    {
-                        if (oldLookup.OpdbIds.Count == 0)
-                        {
-                            await _titleLookups.DeleteByTitleAsync(priorTitle, cancellationToken).ConfigureAwait(false);
-                        }
-                        else
-                        {
-                            oldLookup.LastSyncedUtc = now;
-                            await _titleLookups.UpsertAsync(oldLookup, cancellationToken).ConfigureAwait(false);
-                        }
-                    }
+                    continue;
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex) when (ex is CosmosException or HttpRequestException or OperationCanceledException)
-                {
-                    // Old-lookup cleanup: transient Cosmos or network failure. The stale
-                    // lookup row produces a warning-logged fallback in MachineGroundingTool
-                    // until the next sync repopulates it — recoverable without action.
-                    _logger.LogWarning(
-                        ex,
-                        "OPDB sync: failed to clean up old title lookup row for machine {MachineId} (prior title '{PriorTitle}' → new title '{NewTitle}'). The stale entry will produce a logged-warning fallback in MachineGroundingTool until the next sync repopulates the row.",
-                        machineId, priorTitle, newTitle);
-                }
+
+                await RemoveMachineFromLookupTitleAsync(
+                    machineId,
+                    oldTitle,
+                    now,
+                    contextDescription: $"prior title '{oldTitle}' → new title '{newTitle}'",
+                    cancellationToken).ConfigureAwait(false);
             }
         }
 
-        // Upsert the NEW lookup row (read-modify-write so multiple
-        // machines that share a normalized title coexist as parallel
-        // entries on the same row).
+        // Upsert each NEW lookup row (canonical + any "&" ↔ "and" connective
+        // variants; read-modify-write so multiple machines sharing a normalized
+        // title coexist as parallel entries on the same row).
+        var matchTokens = OpdbMachineMapper.GetMatchTokens(manufacturer);
+        foreach (var targetTitle in newTitles)
+        {
+            var targetNormalized = MachineTitleLookup.NormalizeTitle(targetTitle);
+            try
+            {
+                var lookup = await _titleLookups.GetByTitleAsync(targetTitle, cancellationToken).ConfigureAwait(false);
+                lookup ??= new MachineTitleLookup
+                {
+                    Id = targetNormalized,
+                    PartitionKey = targetNormalized,
+                };
+                lookup.UpsertEntry(machineId, manufacturer, matchTokens);
+                lookup.LastSyncedUtc = now;
+                await _titleLookups.UpsertAsync(lookup, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is CosmosException or HttpRequestException
+                                           or OperationCanceledException or InvalidOperationException)
+            {
+                // New-lookup upsert: transient Cosmos or network failure. The cross-partition
+                // fallback in MachineGroundingTool resolves queries until the next sync.
+                _logger.LogWarning(
+                    ex,
+                    "OPDB sync: failed to update title lookup row for machine {MachineId} title '{Title}'. The cross-partition fallback in MachineGroundingTool will resolve queries for this title until the next sync repopulates the lookup.",
+                    machineId, targetTitle);
+            }
+        }
+    }
+
+    private async Task RemoveMachineFromLookupTitleAsync(
+        string machineId,
+        string lookupTitle,
+        DateTimeOffset now,
+        string contextDescription,
+        CancellationToken cancellationToken)
+    {
         try
         {
-            var lookup = await _titleLookups.GetByTitleAsync(newTitle, cancellationToken).ConfigureAwait(false);
-            lookup ??= new MachineTitleLookup
+            var oldLookup = await _titleLookups.GetByTitleAsync(lookupTitle, cancellationToken).ConfigureAwait(false);
+            if (oldLookup is not null && oldLookup.RemoveEntry(machineId))
             {
-                Id = newNormalized,
-                PartitionKey = newNormalized,
-            };
-            lookup.UpsertEntry(machineId, manufacturer, OpdbMachineMapper.GetMatchTokens(manufacturer));
-            lookup.LastSyncedUtc = now;
-            await _titleLookups.UpsertAsync(lookup, cancellationToken).ConfigureAwait(false);
+                if (oldLookup.OpdbIds.Count == 0)
+                {
+                    await _titleLookups.DeleteByTitleAsync(lookupTitle, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    oldLookup.LastSyncedUtc = now;
+                    await _titleLookups.UpsertAsync(oldLookup, cancellationToken).ConfigureAwait(false);
+                }
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex) when (ex is CosmosException or HttpRequestException
-                                       or OperationCanceledException or InvalidOperationException)
+        catch (Exception ex) when (ex is CosmosException or HttpRequestException or OperationCanceledException)
         {
-            // New-lookup upsert: transient Cosmos or network failure. The cross-partition
-            // fallback in MachineGroundingTool resolves queries until the next sync.
+            // Old-lookup cleanup: transient Cosmos or network failure. The stale
+            // lookup row produces a warning-logged fallback in MachineGroundingTool
+            // until the next sync repopulates it — recoverable without action.
             _logger.LogWarning(
                 ex,
-                "OPDB sync: failed to update title lookup row for machine {MachineId} title '{Title}'. The cross-partition fallback in MachineGroundingTool will resolve queries for this title until the next sync repopulates the lookup.",
-                machineId, newTitle);
+                "OPDB sync: failed to clean up old title lookup row for machine {MachineId} ({Context}). The stale entry will produce a logged-warning fallback in MachineGroundingTool until the next sync repopulates the row.",
+                machineId, contextDescription);
         }
+    }
+
+    private static List<string> ExpandLookupTitles(string title)
+    {
+        var titles = new List<string>(3) { title };
+        var seenNormalized = new HashSet<string>(StringComparer.Ordinal)
+        {
+            MachineTitleLookup.NormalizeTitle(title),
+        };
+
+        foreach (var variant in MachineTitleLookup.GenerateConnectiveVariants(title))
+        {
+            if (seenNormalized.Add(MachineTitleLookup.NormalizeTitle(variant)))
+            {
+                titles.Add(variant);
+            }
+        }
+
+        return titles;
     }
 
     /// <summary>

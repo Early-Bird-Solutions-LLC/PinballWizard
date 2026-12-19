@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
+using PinballWizard.Application.Ai.Tools;
 using PinballWizard.Application.Persistence;
 using PinballWizard.Application.Sync;
 using PinballWizard.Core.Configuration;
@@ -1586,6 +1587,284 @@ public sealed class OpdbSyncServiceTests : IDisposable
         Assert.Equal(0, result.StalePartitionsCleaned);
         await _repository.DidNotReceive().DeleteAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         _repository.DidNotReceive().StreamCrossPartitionAsync(Arg.Any<string>(), Arg.Any<IReadOnlyDictionary<string, object>?>(), Arg.Any<CancellationToken>());
+    }
+
+    // ── Option B connective-variant lookup keys (ADR-0070 / Issue #609) ────
+
+    [Fact]
+    public async Task SyncAsync_ConnectiveTitle_WritesCanonicalAndVariantLookupRowsAcrossPhases()
+    {
+        // ADR-0070 (Option B): a title containing "&" writes BOTH the canonical
+        // "&" key and the "and" variant key across phases (c) bare title,
+        // (d) edition-qualified, and (e) manufacturer-qualified — leaving
+        // MachineTitleLookup.NormalizeTitle untouched.
+        _handler.SetResponseFor("/latest-opdb.json", JsonArray(
+            MachineJson("G4JBP-MJ6jr", manufacturer: "Bally", name: "Dungeons & Dragons", commonName: "Dungeons & Dragons"),
+            MachineJson("GK1Ej-MwNZr", manufacturer: "Stern Pinball, Inc.", name: "Dungeons & Dragons: The Tyrant's Eye (Pro)", commonName: "Dungeons & Dragons: The Tyrant's Eye")));
+
+        _repository.GetByOpdbIdAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns((Machine?)null);
+        _titleLookups.GetByTitleAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns((MachineTitleLookup?)null);
+
+        var upsertedLookups = new ConcurrentBag<MachineTitleLookup>();
+        await _titleLookups.UpsertAsync(Arg.Do<MachineTitleLookup>(upsertedLookups.Add), Arg.Any<CancellationToken>());
+
+        var sync = new OpdbSyncService(_client, _repository, _ingestionSources, _scrapeRuns, _titleLookups,
+            NullLogger<OpdbSyncService>.Instance, scraperSettings: null, _time);
+        await sync.SyncAsync(OpdbSyncMode.Apply, CancellationToken.None);
+
+        bool HasRow(string normalizedKey, string opdbId) =>
+            upsertedLookups.Any(l => l.Id == normalizedKey && l.PartitionKey == normalizedKey && l.OpdbIds.Contains(opdbId));
+
+        // Phase (c): bare titles — canonical + connective variant.
+        Assert.True(HasRow("dungeons & dragons", "G4JBP-MJ6jr"));
+        Assert.True(HasRow("dungeons and dragons", "G4JBP-MJ6jr"));
+        Assert.True(HasRow("dungeons & dragons: the tyrant's eye", "GK1Ej-MwNZr"));
+        Assert.True(HasRow("dungeons and dragons: the tyrant's eye", "GK1Ej-MwNZr"));
+
+        // Phase (d): edition-qualified — canonical + connective variant.
+        Assert.True(HasRow("dungeons & dragons: the tyrant's eye pro", "GK1Ej-MwNZr"));
+        Assert.True(HasRow("dungeons and dragons: the tyrant's eye pro", "GK1Ej-MwNZr"));
+
+        // Phase (e): manufacturer-qualified — canonical + connective variant.
+        Assert.True(HasRow("bally dungeons & dragons", "G4JBP-MJ6jr"));
+        Assert.True(HasRow("bally dungeons and dragons", "G4JBP-MJ6jr"));
+        Assert.True(HasRow("stern dungeons & dragons: the tyrant's eye", "GK1Ej-MwNZr"));
+        Assert.True(HasRow("stern dungeons and dragons: the tyrant's eye", "GK1Ej-MwNZr"));
+    }
+
+    [Fact]
+    public async Task SyncAsync_RenameConnectiveTitle_CleansUpBothCanonicalAndVariantOldLookupRows()
+    {
+        // When a machine with a connective title is renamed to a different title,
+        // BOTH the old canonical row and the old connective-variant row must have
+        // the machine entry removed (and be deleted if empty) so no stale variant
+        // lookup row is orphaned in Cosmos.
+        _handler.SetResponseFor("/latest-opdb.json", JsonArray(
+            MachineJson("G4JBP-MJ6jr", manufacturer: "Bally", name: "Dragon Quest", commonName: "Dragon Quest")));
+
+        var existing = new Machine
+        {
+            Id = "G4JBP-MJ6jr",
+            PartitionKey = "bally",
+            ManufacturerDisplayName = "Bally",
+            Title = "Dungeons & Dragons",
+            FirstSeenAt = NowFixed,
+            LastSeenAt = NowFixed,
+        };
+        _repository.GetByOpdbIdAsync("G4JBP-MJ6jr", "bally", Arg.Any<CancellationToken>()).Returns(existing);
+
+        var oldCanonical = new MachineTitleLookup { Id = "dungeons & dragons", PartitionKey = "dungeons & dragons" };
+        oldCanonical.UpsertEntry("G4JBP-MJ6jr", "bally", ["bally"]);
+
+        var oldVariant = new MachineTitleLookup { Id = "dungeons and dragons", PartitionKey = "dungeons and dragons" };
+        oldVariant.UpsertEntry("G4JBP-MJ6jr", "bally", ["bally"]);
+
+        _titleLookups.GetByTitleAsync("Dungeons & Dragons", Arg.Any<CancellationToken>()).Returns(oldCanonical);
+        _titleLookups.GetByTitleAsync("Dungeons and Dragons", Arg.Any<CancellationToken>()).Returns(oldVariant);
+        _titleLookups.GetByTitleAsync("Dragon Quest", Arg.Any<CancellationToken>()).Returns((MachineTitleLookup?)null);
+
+        var sync = new OpdbSyncService(_client, _repository, _ingestionSources, _scrapeRuns, _titleLookups,
+            NullLogger<OpdbSyncService>.Instance, scraperSettings: null, _time);
+        await sync.SyncAsync(OpdbSyncMode.Apply, CancellationToken.None);
+
+        await _titleLookups.Received(1).DeleteByTitleAsync("Dungeons & Dragons", Arg.Any<CancellationToken>());
+        await _titleLookups.Received(1).DeleteByTitleAsync("Dungeons and Dragons", Arg.Any<CancellationToken>());
+        await _titleLookups.Received().UpsertAsync(
+            Arg.Is<MachineTitleLookup>(l => l.Id == "dragon quest" && l.OpdbIds.Contains("G4JBP-MJ6jr")),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task SyncAsync_RenameConnectiveSpellingFlip_PreservesBothCanonicalAndVariantLookupRows()
+    {
+        // When OPDB switches a title purely between "&" and "and"
+        // ("Dungeons & Dragons" → "Dungeons and Dragons"), the expanded key set
+        // {"dungeons & dragons", "dungeons and dragons"} is unchanged — neither
+        // row may be spuriously deleted during rename cleanup.
+        _handler.SetResponseFor("/latest-opdb.json", JsonArray(
+            MachineJson("G4JBP-MJ6jr", manufacturer: "Bally", name: "Dungeons and Dragons", commonName: "Dungeons and Dragons")));
+
+        var existing = new Machine
+        {
+            Id = "G4JBP-MJ6jr",
+            PartitionKey = "bally",
+            ManufacturerDisplayName = "Bally",
+            Title = "Dungeons & Dragons",
+            FirstSeenAt = NowFixed,
+            LastSeenAt = NowFixed,
+        };
+        _repository.GetByOpdbIdAsync("G4JBP-MJ6jr", "bally", Arg.Any<CancellationToken>()).Returns(existing);
+        _titleLookups.GetByTitleAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns((MachineTitleLookup?)null);
+
+        var upsertedLookups = new ConcurrentBag<MachineTitleLookup>();
+        await _titleLookups.UpsertAsync(Arg.Do<MachineTitleLookup>(upsertedLookups.Add), Arg.Any<CancellationToken>());
+
+        var sync = new OpdbSyncService(_client, _repository, _ingestionSources, _scrapeRuns, _titleLookups,
+            NullLogger<OpdbSyncService>.Instance, scraperSettings: null, _time);
+        await sync.SyncAsync(OpdbSyncMode.Apply, CancellationToken.None);
+
+        await _titleLookups.DidNotReceive().DeleteByTitleAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        Assert.Contains(upsertedLookups, l => l.Id == "dungeons and dragons" && l.OpdbIds.Contains("G4JBP-MJ6jr"));
+        Assert.Contains(upsertedLookups, l => l.Id == "dungeons & dragons" && l.OpdbIds.Contains("G4JBP-MJ6jr"));
+    }
+
+    [Fact]
+    public async Task SyncAsync_PhaseF_ConnectiveShorterTitle_RegistersSupersetCollisionIntoVariantRowToo()
+    {
+        // Regression guard for the live D&D collision pair:
+        // "Dungeons & Dragons" (Bally 1987, G4JBP) vs
+        // "Dungeons & Dragons: The Tyrant's Eye" (Stern 2025, GK1Ej).
+        // Phase (f) must enrich BOTH "dungeons & dragons" AND its connective
+        // variant "dungeons and dragons" with Stern's entry so first-point-read
+        // resolution of "Dungeons and Dragons" retains TitleCollisions parity.
+        _handler.SetResponseFor("/latest-opdb.json", JsonArray(
+            MachineJson("G4JBP-MJ6jr", manufacturer: "Bally", name: "Dungeons & Dragons", commonName: "Dungeons & Dragons"),
+            MachineJson("GK1Ej-MwNZr", manufacturer: "Stern Pinball, Inc.", name: "Dungeons & Dragons: The Tyrant's Eye (Pro)", commonName: "Dungeons & Dragons: The Tyrant's Eye")));
+
+        _repository.GetByOpdbIdAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns((Machine?)null);
+
+        var longerRow = new MachineTitleLookup { Id = "dungeons & dragons: the tyrant's eye", PartitionKey = "dungeons & dragons: the tyrant's eye" };
+        longerRow.UpsertEntry("GK1Ej-MwNZr", "stern", ["stern"]);
+
+        var shorterCanonical = new MachineTitleLookup { Id = "dungeons & dragons", PartitionKey = "dungeons & dragons" };
+        shorterCanonical.UpsertEntry("G4JBP-MJ6jr", "bally", ["bally"]);
+
+        var shorterVariant = new MachineTitleLookup { Id = "dungeons and dragons", PartitionKey = "dungeons and dragons" };
+        shorterVariant.UpsertEntry("G4JBP-MJ6jr", "bally", ["bally"]);
+
+        _titleLookups.GetByTitleAsync("Dungeons & Dragons: The Tyrant's Eye", Arg.Any<CancellationToken>()).Returns(longerRow);
+        _titleLookups.GetByTitleAsync("Dungeons & Dragons", Arg.Any<CancellationToken>()).Returns(shorterCanonical);
+        _titleLookups.GetByTitleAsync("Dungeons and Dragons", Arg.Any<CancellationToken>()).Returns(shorterVariant);
+
+        var sync = new OpdbSyncService(_client, _repository, _ingestionSources, _scrapeRuns, _titleLookups,
+            NullLogger<OpdbSyncService>.Instance, scraperSettings: null, _time);
+        await sync.SyncAsync(OpdbSyncMode.Apply, CancellationToken.None);
+
+        Assert.Contains("GK1Ej-MwNZr", shorterCanonical.OpdbIds);
+        Assert.Contains("G4JBP-MJ6jr", shorterCanonical.OpdbIds);
+        Assert.Contains("GK1Ej-MwNZr", shorterVariant.OpdbIds);
+        Assert.Contains("G4JBP-MJ6jr", shorterVariant.OpdbIds);
+    }
+
+    [Fact]
+    public async Task SyncAsync_PhaseG_ManufacturerReattribution_CleansUpStaleOldMfrConnectiveVariantLookupRows()
+    {
+        // When Phase (g) deletes a stale old-partition copy of a connective-title
+        // machine, it must also remove the machine from stale old-manufacturer
+        // lookup rows for BOTH the canonical and connective-variant spellings.
+        _handler.SetResponseFor("/latest-opdb.json", JsonArray(
+            MachineJson("G4JBP-MJ6jr", manufacturer: "Stern Pinball, Inc.", name: "Dungeons & Dragons", commonName: "Dungeons & Dragons")));
+
+        _repository.GetByOpdbIdAsync("G4JBP-MJ6jr", "stern", Arg.Any<CancellationToken>()).Returns((Machine?)null);
+
+        var staleCopy = new Machine
+        {
+            Id = "G4JBP-MJ6jr",
+            PartitionKey = "bally",
+            ManufacturerDisplayName = "Bally",
+            Title = "Dungeons & Dragons",
+            FirstSeenAt = NowFixed,
+            LastSeenAt = NowFixed,
+        };
+        _repository.StreamCrossPartitionAsync(
+            Arg.Is<string>(q => q == "SELECT * FROM c"),
+            Arg.Any<IReadOnlyDictionary<string, object>?>(),
+            Arg.Any<CancellationToken>())
+            .Returns(_ => SingleMachineStream(staleCopy));
+
+        var staleMfrCanonical = new MachineTitleLookup { Id = "bally dungeons & dragons", PartitionKey = "bally dungeons & dragons" };
+        staleMfrCanonical.UpsertEntry("G4JBP-MJ6jr", "bally", ["bally"]);
+
+        var staleMfrVariant = new MachineTitleLookup { Id = "bally dungeons and dragons", PartitionKey = "bally dungeons and dragons" };
+        staleMfrVariant.UpsertEntry("G4JBP-MJ6jr", "bally", ["bally"]);
+
+        _titleLookups.GetByTitleAsync("bally Dungeons & Dragons", Arg.Any<CancellationToken>()).Returns(staleMfrCanonical);
+        _titleLookups.GetByTitleAsync("bally Dungeons and Dragons", Arg.Any<CancellationToken>()).Returns(staleMfrVariant);
+
+        var sync = new OpdbSyncService(_client, _repository, _ingestionSources, _scrapeRuns, _titleLookups,
+            NullLogger<OpdbSyncService>.Instance, scraperSettings: null, _time);
+        var result = await sync.SyncAsync(OpdbSyncMode.Apply, CancellationToken.None);
+
+        Assert.Equal(1, result.StalePartitionsCleaned);
+        await _repository.Received(1).DeleteAsync("G4JBP-MJ6jr", "bally", Arg.Any<CancellationToken>());
+        await _titleLookups.Received(1).DeleteByTitleAsync("bally Dungeons & Dragons", Arg.Any<CancellationToken>());
+        await _titleLookups.Received(1).DeleteByTitleAsync("bally Dungeons and Dragons", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task SyncAsync_ThenGetMachineByTitle_AndSpelledOut_ResolvesOnFirstPointReadWithCollisions()
+    {
+        // End-to-end Option B behavior proof (issue #609): run OpdbSyncService
+        // against an in-memory lookup store and machine store, then query
+        // MachineGroundingTool.GetMachineByTitleAsync("Dungeons and Dragons").
+        // Verifies:
+        //   1. Sync writes the "dungeons and dragons" variant row AND enriches it
+        //      in phase (f) with the subtitle-superset collision ("The Tyrant's Eye").
+        //   2. GetMachineByTitleAsync("Dungeons and Dragons") hits on the FIRST
+        //      point-read — GetByTitleAsync invoked exactly ONCE, zero variant retry.
+        //   3. TitleCollisions surfaces the Stern 2025 game just like "&" does.
+        _handler.SetResponseFor("/latest-opdb.json", JsonArray(
+            MachineJson("G4JBP-MJ6jr", manufacturer: "Bally", name: "Dungeons & Dragons", commonName: "Dungeons & Dragons"),
+            MachineJson("GK1Ej-MwNZr", manufacturer: "Stern Pinball, Inc.", name: "Dungeons & Dragons: The Tyrant's Eye (Pro)", commonName: "Dungeons & Dragons: The Tyrant's Eye")));
+
+        var machineStore = new ConcurrentDictionary<string, Machine>(StringComparer.Ordinal);
+        _repository.GetByOpdbIdAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(ci => machineStore.TryGetValue($"{ci.ArgAt<string>(1)}/{ci.ArgAt<string>(0)}", out var m) ? m : null);
+        _repository.UpsertAsync(Arg.Any<Machine>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                var m = ci.Arg<Machine>();
+                machineStore[$"{m.PartitionKey}/{m.Id}"] = m;
+                return m;
+            });
+        _repository.GetSiblingsByGroupIdAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => EmptyMachineStream());
+
+        var lookupStore = new ConcurrentDictionary<string, MachineTitleLookup>(StringComparer.Ordinal);
+        _titleLookups.GetByTitleAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(ci => lookupStore.TryGetValue(MachineTitleLookup.NormalizeTitle(ci.Arg<string>()), out var l) ? l : null);
+        _titleLookups.UpsertAsync(Arg.Any<MachineTitleLookup>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                var l = ci.Arg<MachineTitleLookup>();
+                lookupStore[l.Id] = l;
+                return l;
+            });
+        _titleLookups.DeleteByTitleAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                lookupStore.TryRemove(MachineTitleLookup.NormalizeTitle(ci.Arg<string>()), out _);
+                return Task.CompletedTask;
+            });
+
+        var sync = new OpdbSyncService(_client, _repository, _ingestionSources, _scrapeRuns, _titleLookups,
+            NullLogger<OpdbSyncService>.Instance, scraperSettings: null, _time);
+        await sync.SyncAsync(OpdbSyncMode.Apply, CancellationToken.None);
+
+        // Reset call history on _titleLookups so we count ONLY the query-time reads.
+        _titleLookups.ClearReceivedCalls();
+
+        var tool = new MachineGroundingTool(_repository, _titleLookups, NullLogger<MachineGroundingTool>.Instance);
+        var grounding = await tool.GetMachineByTitleAsync("Dungeons and Dragons", CancellationToken.None);
+
+        Assert.NotNull(grounding);
+        // Load-bearing assertion: resolved on the FIRST point-read (no variant retry).
+        await _titleLookups.Received(1).GetByTitleAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await _titleLookups.Received(1).GetByTitleAsync("Dungeons and Dragons", Arg.Any<CancellationToken>());
+        await _titleLookups.DidNotReceive().GetByTitleAsync("Dungeons & Dragons", Arg.Any<CancellationToken>());
+
+        // Both games are represented across Primary + TitleCollisions (phase f parity).
+        var groundedIds = new HashSet<string>(StringComparer.Ordinal) { grounding!.OpdbId };
+        foreach (var collision in grounding.TitleCollisions)
+        {
+            groundedIds.Add(collision.OpdbId);
+        }
+        Assert.Contains("G4JBP-MJ6jr", groundedIds);
+        Assert.Contains("GK1Ej-MwNZr", groundedIds);
+        _repository.DidNotReceiveWithAnyArgs().SearchByTitleContainsAsync(default!, default);
     }
 
     private static async IAsyncEnumerable<Machine> EmptyMachineStream()

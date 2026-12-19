@@ -1,8 +1,9 @@
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace PinballWizard.Core.Domain;
 
-public sealed class MachineTitleLookup : IEntity
+public sealed partial class MachineTitleLookup : IEntity
 {
     [JsonPropertyName("id")]
     public required string Id { get; init; }
@@ -35,6 +36,45 @@ public sealed class MachineTitleLookup : IEntity
             _ => c,
         })]);
     }
+
+    // Generates "&" ↔ "and" connective spelling variants for a title (ADR-0070,
+    // amending ADR-0048). Single canonical source of truth shared between
+    // OpdbSyncService (write-time variant rows) and MachineGroundingTool
+    // (transitional miss-only query-time retry). Whitespace-anchored on both
+    // sides so embedded substrings inside words/acronyms (e.g. "Sandman",
+    // "AT&T", "D&D") are never rewritten. Returns only variants that differ
+    // from the trimmed input (case-insensitively), deduplicated.
+    public static IReadOnlyList<string> GenerateConnectiveVariants(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return [];
+        }
+
+        var trimmed = title.Trim();
+        var variants = new List<string>(2);
+
+        var andToAmp = AndConnectiveRegex().Replace(trimmed, " & ");
+        if (!string.Equals(andToAmp, trimmed, StringComparison.OrdinalIgnoreCase))
+        {
+            variants.Add(andToAmp);
+        }
+
+        var ampToAnd = AmpConnectiveRegex().Replace(trimmed, " and ");
+        if (!string.Equals(ampToAnd, trimmed, StringComparison.OrdinalIgnoreCase)
+            && !variants.Contains(ampToAnd, StringComparer.OrdinalIgnoreCase))
+        {
+            variants.Add(ampToAnd);
+        }
+
+        return variants;
+    }
+
+    [GeneratedRegex(@"\s+and\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AndConnectiveRegex();
+
+    [GeneratedRegex(@"\s+&\s+", RegexOptions.CultureInvariant)]
+    private static partial Regex AmpConnectiveRegex();
 
     public void UpsertEntry(string opdbId, string manufacturer, IReadOnlyList<string> matchTokens)
     {

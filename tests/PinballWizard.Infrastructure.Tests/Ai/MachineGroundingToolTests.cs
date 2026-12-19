@@ -1798,38 +1798,56 @@ public sealed class MachineGroundingToolTests
         await Task.CompletedTask;
     }
 
-    // ── Forgiving resolution (ADR-0048) ────────────────────────────────────
-    // getMachineByTitle must resolve real-user phrasings that the exact
-    // point-read path cannot: "&"/"and" spelling differences and nickname /
-    // partial-title queries. These fire only after every exact path misses.
+    // ── Forgiving resolution (ADR-0048, amended by ADR-0070) ───────────────
+    // In steady state OpdbSyncService writes "&"/"and" connective-variant
+    // lookup rows so variant queries resolve on the FIRST point-read with no
+    // retry (ADR-0070). The miss-only query-time variant retry remains as a
+    // transitional safety net until the next OPDB sync populates live Cosmos,
+    // and nickname / partial-title queries still fall back to fuzzy search.
 
     [Fact]
-    public void GenerateConnectiveVariants_AndSpelledOut_YieldsAmpersandVariant()
+    public async Task GetMachineByTitleAsync_AndSpelledOut_WithSyncedVariantRow_ResolvesOnFirstPointRead()
     {
-        var variants = MachineGroundingTool.GenerateConnectiveVariants("Dungeons and Dragons").ToList();
-        Assert.Contains("Dungeons & Dragons", variants);
+        // ADR-0070 (Option B): OPDB sync writes the "dungeons and dragons"
+        // variant lookup row alongside "dungeons & dragons". A user typing
+        // "Dungeons and Dragons" must resolve on the FIRST point-read —
+        // GetByTitleAsync called exactly ONCE, no variant retry, no fuzzy scan.
+        var variantLookup = new MachineTitleLookup
+        {
+            Id = MachineTitleLookup.NormalizeTitle("Dungeons and Dragons"),
+            PartitionKey = MachineTitleLookup.NormalizeTitle("Dungeons and Dragons"),
+        };
+        variantLookup.UpsertEntry("G4JBP-MJ6jr", "bally", ["bally"]);
+
+        var lookups = Substitute.For<IMachineTitleLookupRepository>();
+        lookups.GetByTitleAsync("Dungeons and Dragons", Arg.Any<CancellationToken>())
+            .Returns(variantLookup);
+
+        var repo = Substitute.For<IMachineRepository>();
+        repo.GetByOpdbIdAsync("G4JBP-MJ6jr", "bally", Arg.Any<CancellationToken>())
+            .Returns(BuildMachine("G4JBP-MJ6jr", "bally", "Bally", "Dungeons & Dragons", 1987));
+
+        var tool = new MachineGroundingTool(repo, lookups, NullLogger<MachineGroundingTool>.Instance);
+        var result = await tool.GetMachineByTitleAsync("Dungeons and Dragons", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("G4JBP-MJ6jr", result!.OpdbId);
+        Assert.Equal("Dungeons & Dragons", result.Title);
+        // Load-bearing assertion (issue #609): resolved on the FIRST point-read
+        // with zero variant retry calls.
+        await lookups.Received(1).GetByTitleAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await lookups.Received(1).GetByTitleAsync("Dungeons and Dragons", Arg.Any<CancellationToken>());
+        await lookups.DidNotReceive().GetByTitleAsync("Dungeons & Dragons", Arg.Any<CancellationToken>());
+        repo.DidNotReceiveWithAnyArgs().SearchByTitleContainsAsync(default!, default);
     }
 
     [Fact]
-    public void GenerateConnectiveVariants_Ampersand_YieldsAndVariant()
+    public async Task GetMachineByTitleAsync_AndSpelledOut_WithoutVariantRow_FallsBackToTransitionalRetry()
     {
-        var variants = MachineGroundingTool.GenerateConnectiveVariants("Willy Wonka & The Chocolate Factory").ToList();
-        Assert.Contains("Willy Wonka and The Chocolate Factory", variants);
-    }
-
-    [Fact]
-    public void GenerateConnectiveVariants_NoConnective_YieldsNothing()
-    {
-        // Must NOT rewrite "and"/"&" embedded inside a word (Sandman, AT&T-style).
-        Assert.Empty(MachineGroundingTool.GenerateConnectiveVariants("Sandman").ToList());
-    }
-
-    [Fact]
-    public async Task GetMachineByTitleAsync_AndSpelledOut_ResolvesAmpersandCatalogTitle()
-    {
-        // Catalog stores "Dungeons & Dragons"; the lookup row is keyed on the
-        // "&" spelling. A user typing "Dungeons and Dragons" must resolve via
-        // the "&"/"and" variant retry — not silently miss, not a fuzzy scan.
+        // Transitional safety net (ADR-0070): before the next OPDB sync writes
+        // the "dungeons and dragons" variant row (or if a transient write gap
+        // skipped it), the miss-only retry via MachineTitleLookup.GenerateConnectiveVariants
+        // still resolves "Dungeons and Dragons" → "Dungeons & Dragons".
         var lookup = new MachineTitleLookup
         {
             Id = MachineTitleLookup.NormalizeTitle("Dungeons & Dragons"),
