@@ -80,6 +80,7 @@ negative) it carries.
 | [0067](0067-ifpa-wppr-tools.md) | IFPA WPPR live player tools (search + profile; not RAG) | Accepted |
 | [0068](0068-aca-job-schedule-watchdog.md) | ACA job schedule watchdog via ARM (not Log Analytics) | Accepted |
 | [0069](0069-pr-first-pass-review-agent.md) | PR first-pass review agent — CI Propose (amends 0051, 0066; complementary to 0041) | Accepted |
+| [0070](0070-opdb-connective-variant-lookup-keys.md) | Write `&`/`and` connective-variant lookup keys during OPDB sync — Option B (amends 0048) | Accepted |
 
 ## Conventions
 

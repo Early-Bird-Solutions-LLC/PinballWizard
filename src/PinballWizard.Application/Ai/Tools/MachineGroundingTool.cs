@@ -206,15 +206,14 @@ public sealed class MachineGroundingTool
                 // null it so the loop condition fires for it too.
                 lookup = null;
 
-                // "&" ↔ "and" variant retry — a cheap point-read on the same fast
-                // path. OPDB stores titles with a literal ampersand ("Dungeons &
-                // Dragons", "Willy Wonka & The Chocolate Factory"), but users type
-                // "and". NormalizeTitle does NOT canonicalize the connective, so the
-                // literal spelling misses. Try the alternate spelling(s) before the
-                // more expensive prefix-strip / fuzzy paths. Scoring below still uses
-                // the ORIGINAL title tokens, so a manufacturer qualifier in the
-                // user's phrasing continues to resolve collisions correctly.
-                foreach (var variant in GenerateConnectiveVariants(title))
+                // Transitional "&" ↔ "and" variant retry (ADR-0048, amended by ADR-0070).
+                // In steady state OpdbSyncService writes connective-variant lookup rows
+                // directly into machine_title_lookups, so "Dungeons and Dragons" resolves
+                // on the first point-read above and never enters this branch. Retained as
+                // a zero-cost miss-only safety net for the deploy-to-next-OPDB-sync window
+                // and for transient variant-write gaps during sync. Shares the single
+                // canonical MachineTitleLookup.GenerateConnectiveVariants generator.
+                foreach (var variant in MachineTitleLookup.GenerateConnectiveVariants(title))
                 {
                     var variantLookup = await _titleLookups.GetByTitleAsync(variant, cancellationToken).ConfigureAwait(false);
                     if (variantLookup is not null && variantLookup.OpdbIds.Count > 0)
@@ -720,29 +719,6 @@ public sealed class MachineGroundingTool
     // index with. Two bounds the cross-partition CONTAINS scans on this rare
     // miss-only path while still covering multi-word nicknames.
     private const int MaxFuzzyProbeTokens = 2;
-
-    // Generates "&" ↔ "and" spelling variants of a title. OPDB stores the
-    // literal ampersand; users type "and" (and vice versa). Word-boundary /
-    // surrounding-whitespace anchored so we never rewrite a literal "&" inside
-    // a token or the substring "and" inside a word (e.g. "Sandman"). Returns
-    // only variants that actually differ from the input.
-    internal static IEnumerable<string> GenerateConnectiveVariants(string title)
-    {
-        if (string.IsNullOrWhiteSpace(title))
-            yield break;
-
-        var andToAmp = System.Text.RegularExpressions.Regex.Replace(
-            title, @"\s+and\s+", " & ",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (!string.Equals(andToAmp, title, StringComparison.Ordinal))
-            yield return andToAmp;
-
-        var ampToAnd = System.Text.RegularExpressions.Regex.Replace(
-            title, @"\s*&\s*", " and ",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (!string.Equals(ampToAnd, title, StringComparison.Ordinal))
-            yield return ampToAnd;
-    }
 
     // Result of a forgiving substring resolution: the primary machine to
     // ground on, plus zero or more DIFFERENT-group candidates to surface as
