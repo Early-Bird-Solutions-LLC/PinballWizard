@@ -44,28 +44,36 @@ materialize `&`↔`and` variant lookup rows during OPDB sync.
    of truth with no cross-layer duplication. Both regexes (`\s+and\s+` and
    `\s+&\s+`, compiled via `[GeneratedRegex]`) are whitespace-anchored on both
    sides so embedded substrings inside words or acronyms (`"Sandman"`, `"AT&T"`,
-   `"D&D"`) are never rewritten.
+   `"D&D"`) are never rewritten — aligning the implementation with ADR-0048's
+   original documented intent (replacing the looser `\s*&\s*` that would have
+   written bogus rows for acronyms on the write path; unspaced inputs like
+   `"Dungeons&Dragons"` now fall through to the AI Search / fuzzy fallback
+   instead of the connective retry). Titles containing both `&` and `and` emit
+   the two uniform variants (all-`&` and all-`and`) rather than a combinatorial
+   cross-product.
 
-2. **Full OPDB sync lifecycle parity (phases c–g).**
+2. **OPDB sync write, collision, and cleanup parity (phases c–g).**
    - **Phases (c) bare, (d) edition-qualified, and (e) manufacturer-qualified**
      all route through `UpdateTitleLookupAsync`, which expands each title into
      its canonical key plus `MachineTitleLookup.GenerateConnectiveVariants`
      (deduplicated by `NormalizeTitle`) and upserts each key with per-key error
      isolation.
-   - **Rename cleanup** computes the set difference between the expanded key set
-     of `priorTitle` and the expanded key set of `newTitle` (`priorKeys \ newKeys`).
-     A real rename (`"Dungeons & Dragons"` → `"Dragon Quest"`) removes the
-     machine from (and deletes if empty) both the canonical row and its variant
-     row; a pure `&`↔`and` spelling flip yields an empty difference set so
-     neither row is spuriously deleted.
+   - **Phase (c) rename cleanup** computes the set difference between the
+     expanded key set of `priorTitle` and the expanded key set of `newTitle`
+     (`priorKeys \ newKeys`). A real rename (`"Dungeons & Dragons"` →
+     `"Dragon Quest"`) removes the machine from (and deletes if empty) both the
+     canonical bare row and its variant row; a pure `&`↔`and` spelling flip
+     yields an empty difference set so neither row is spuriously deleted.
+     (Phases (d) and (e) remain purely additive with `priorTitle: null`,
+     matching their pre-existing design.)
    - **Phase (f) subtitle-superset collision registration** enriches both
      `collision.ShorterTitle` and its connective variant row(s) so first-read
      resolution of `"Dungeons and Dragons"` preserves the exact same
      `TitleCollisions` (`Dungeons & Dragons: The Tyrant's Eye`) as
      `"Dungeons & Dragons"`.
    - **Phase (g) stale old-partition cleanup** removes re-attributed machines
-     from stale old-manufacturer lookup rows for both canonical and connective
-     variant spellings.
+     from stale old-manufacturer Phase (e) lookup rows for both canonical and
+     connective-variant spellings.
 
 3. **Transitional query-time safety net in `MachineGroundingTool`.**
    Retain the miss-only connective-variant retry loop in `MachineGroundingTool`
@@ -91,10 +99,10 @@ materialize `&`↔`and` variant lookup rows during OPDB sync.
   all existing partition keys stay intact. No backfill script, no cross-partition
   orphan sweep, and no deploy-to-sync outage window are needed.
 - **Bounded, negligible write amplification:** Only titles containing a
-  standalone `" & "` or `" and "` connective (~3–5% of the ~2,400-machine OPDB
-  catalog) produce extra rows (~300–500 total across phases c–e). The ~95% of
-  titles without a standalone connective incur zero additional reads, writes, or
-  storage.
+  standalone `" & "` or `" and "` connective (estimated at a small single-digit
+  percentage of the ~2,400-machine OPDB catalog — roughly a few hundred extra
+  lookup rows across phases c–e) produce variant rows. Titles without a
+  standalone connective incur zero additional reads, writes, or storage.
 - **Operational roll-out:** No manual migration is required. Live Cosmos
   populates the new variant rows automatically on the next scheduled OPDB sync
   ACA job run, or immediately by running `dotnet run --project src/PinballWizard.Cli -- --source opdb`
