@@ -511,7 +511,7 @@ public sealed class OpdbSyncService : IOpdbSyncService
                                     if (shorterRow is null)
                                     {
                                         _logger.LogWarning(
-                                            "OPDB sync phase (f): no lookup row found for shorter title '{ShorterTitle}' (GroupId {ShorterGroupId}); pair skipped.",
+                                            "OPDB sync phase (f): no lookup row found for shorter title '{ShorterTitle}' (GroupId {ShorterGroupId}); target row skipped.",
                                             shorterTitle, collision.ShorterGroupId);
                                         continue;
                                     }
@@ -537,7 +537,8 @@ public sealed class OpdbSyncService : IOpdbSyncService
                                     throw;
                                 }
                                 catch (Exception ex) when (ex is CosmosException or HttpRequestException
-                                                               or OperationCanceledException or InvalidOperationException)
+                                                               or OperationCanceledException or InvalidOperationException
+                                                               or JsonException)
                                 {
                                     _logger.LogWarning(
                                         ex,
@@ -760,9 +761,11 @@ public sealed class OpdbSyncService : IOpdbSyncService
                 {
                     // Clean up stale manufacturer-qualified lookup rows (canonical + "&"/"and"
                     // connective variants, ADR-0070) BEFORE deleting the stale machine copy.
-                    // Deleting the machine first would prevent subsequent sync runs from
-                    // revisiting these rows if a lookup cleanup failed transiently.
-                    var allLookupsCleaned = true;
+                    // Transient failures defer deleting the stale machine so the next sync
+                    // retries automatically; permanently corrupt lookup rows (JsonException /
+                    // InvalidOperationException) are logged at warning without blocking stale
+                    // machine deletion so duplicate-id cleanup (#814) cannot deadlock.
+                    var hasTransientLookupFailure = false;
                     if (!string.IsNullOrWhiteSpace(candidate.Title))
                     {
                         var currentTokens = new HashSet<string>(
@@ -779,24 +782,24 @@ public sealed class OpdbSyncService : IOpdbSyncService
 
                             foreach (var staleLookupTitle in ExpandLookupTitles($"{oldMfrToken} {candidate.Title}"))
                             {
-                                var removed = await RemoveMachineFromLookupTitleAsync(
+                                var outcome = await RemoveMachineFromLookupTitleAsync(
                                     candidate.Id,
                                     staleLookupTitle,
                                     purgeNow,
                                     contextDescription: $"stale old-partition '{candidate.PartitionKey}' manufacturer lookup '{staleLookupTitle}'",
                                     cancellationToken).ConfigureAwait(false);
-                                if (!removed)
+                                if (outcome == LookupCleanupOutcome.TransientFailure)
                                 {
-                                    allLookupsCleaned = false;
+                                    hasTransientLookupFailure = true;
                                 }
                             }
                         }
                     }
 
-                    if (!allLookupsCleaned)
+                    if (hasTransientLookupFailure)
                     {
                         _logger.LogWarning(
-                            "OPDB sync phase (g): one or more stale old-manufacturer lookup cleanups failed " +
+                            "OPDB sync phase (g): one or more stale old-manufacturer lookup cleanups failed transiently " +
                             "for machine {MachineId} (old partition '{OldPartition}'); deferring deletion of " +
                             "stale machine copy so the next sync retries automatically.",
                             candidate.Id, candidate.PartitionKey);
@@ -942,7 +945,8 @@ public sealed class OpdbSyncService : IOpdbSyncService
                 throw;
             }
             catch (Exception ex) when (ex is CosmosException or HttpRequestException
-                                           or OperationCanceledException or InvalidOperationException)
+                                           or OperationCanceledException or InvalidOperationException
+                                           or JsonException)
             {
                 // New-lookup upsert: transient Cosmos or network failure. The cross-partition
                 // fallback in MachineGroundingTool resolves queries until the next sync.
@@ -954,7 +958,14 @@ public sealed class OpdbSyncService : IOpdbSyncService
         }
     }
 
-    private async Task<bool> RemoveMachineFromLookupTitleAsync(
+    private enum LookupCleanupOutcome
+    {
+        Cleaned,
+        TransientFailure,
+        CorruptRowSkipped,
+    }
+
+    private async Task<LookupCleanupOutcome> RemoveMachineFromLookupTitleAsync(
         string machineId,
         string lookupTitle,
         DateTimeOffset now,
@@ -977,24 +988,31 @@ public sealed class OpdbSyncService : IOpdbSyncService
                 }
             }
 
-            return true;
+            return LookupCleanupOutcome.Cleaned;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex) when (ex is CosmosException or HttpRequestException
-                                       or OperationCanceledException or InvalidOperationException
-                                       or JsonException)
+        catch (Exception ex) when (ex is CosmosException or HttpRequestException or OperationCanceledException)
         {
-            // Old-lookup cleanup: transient Cosmos/network failure or malformed lookup row.
-            // Logged at warning and returned as false so callers (e.g. Phase g) defer
-            // deleting the stale machine copy without aborting the overall OPDB sync.
+            // Transient Cosmos/network failure: return TransientFailure so Phase (g)
+            // defers deleting the stale machine copy and retries on the next sync.
             _logger.LogWarning(
                 ex,
                 "OPDB sync: failed to clean up old title lookup row for machine {MachineId} ({Context}). The stale entry will produce a logged-warning fallback in MachineGroundingTool until the next sync repopulates the row.",
                 machineId, contextDescription);
-            return false;
+            return LookupCleanupOutcome.TransientFailure;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JsonException)
+        {
+            // Malformed/corrupted Cosmos lookup row: log loudly without aborting the
+            // sync and without deadlocking Phase (g) duplicate-id machine deletion.
+            _logger.LogWarning(
+                ex,
+                "OPDB sync: skipped corrupted old title lookup row for machine {MachineId} ({Context}); manual inspection or row deletion may be required.",
+                machineId, contextDescription);
+            return LookupCleanupOutcome.CorruptRowSkipped;
         }
     }
 

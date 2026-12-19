@@ -1747,6 +1747,12 @@ public sealed class OpdbSyncServiceTests : IDisposable
         Assert.Contains("G4JBP-MJ6jr", shorterCanonical.OpdbIds);
         Assert.Contains("GK1Ej-MwNZr", shorterVariant.OpdbIds);
         Assert.Contains("G4JBP-MJ6jr", shorterVariant.OpdbIds);
+        await _titleLookups.Received().UpsertAsync(
+            Arg.Is<MachineTitleLookup>(l => l.Id == "dungeons & dragons" && l.OpdbIds.Contains("GK1Ej-MwNZr")),
+            Arg.Any<CancellationToken>());
+        await _titleLookups.Received().UpsertAsync(
+            Arg.Is<MachineTitleLookup>(l => l.Id == "dungeons and dragons" && l.OpdbIds.Contains("GK1Ej-MwNZr")),
+            Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -1859,11 +1865,12 @@ public sealed class OpdbSyncServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task SyncAsync_PhaseG_MalformedLookupRowThrowsJsonException_DoesNotAbortSyncAndDefersMachineDelete()
+    public async Task SyncAsync_PhaseG_MalformedLookupRowThrowsJsonException_DoesNotAbortSyncOrBlockMachineDelete()
     {
-        // Regression guard for PR #1130 Bugbot finding: a malformed Cosmos lookup
-        // row causing JsonException during Phase (g) must NOT abort OPDB sync; it
-        // logs a warning, defers stale machine deletion, and lets the sync finish.
+        // Regression guard for PR #1130 Bugbot finding + #814 duplicate-id safety:
+        // a permanently malformed Cosmos lookup row causing JsonException during
+        // Phase (g) must NOT abort OPDB sync and must NOT deadlock deletion of the
+        // stale duplicate machine copy (only transient failures defer deletion).
         _handler.SetResponseFor("/latest-opdb.json", JsonArray(
             MachineJson("G4JBP-MJ6jr", manufacturer: "Stern Pinball, Inc.", name: "Dungeons & Dragons", commonName: "Dungeons & Dragons")));
 
@@ -1894,8 +1901,8 @@ public sealed class OpdbSyncServiceTests : IDisposable
         var result = await sync.SyncAsync(OpdbSyncMode.Apply, CancellationToken.None);
 
         Assert.Equal(1, result.Inserted);
-        Assert.Equal(0, result.StalePartitionsCleaned);
-        await _repository.DidNotReceive().DeleteAsync("G4JBP-MJ6jr", "bally", Arg.Any<CancellationToken>());
+        Assert.Equal(1, result.StalePartitionsCleaned);
+        await _repository.Received(1).DeleteAsync("G4JBP-MJ6jr", "bally", Arg.Any<CancellationToken>());
     }
 
     [Fact]

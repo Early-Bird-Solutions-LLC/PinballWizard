@@ -293,30 +293,29 @@ public sealed class MachineTitleLookupTests
     }
 
     [Fact]
-    public void RemoveEntry_CorruptedNullOrShortArrays_DoesNotThrow()
+    public void RemoveEntry_CorruptedNullOrMismatchedArrays_ThrowsInvalidOperationException()
     {
-        // Regression guard for PR #1130: corrupted Cosmos lookup rows with null
-        // OpdbIds or missing/short Manufacturers must not throw NullReferenceException
-        // or ArgumentOutOfRangeException during cleanup.
+        // Corrupted Cosmos lookup rows with null or mismatched parallel arrays must
+        // fail loudly via InvalidOperationException rather than silently mutating
+        // and writing misaligned OpdbIds/Manufacturers/MatchTokens back to Cosmos.
         var nullOpdbIds = new MachineTitleLookup
         {
             Id = "corrupt-1",
             PartitionKey = "corrupt-1",
             OpdbIds = null!,
-            Manufacturers = null!,
+            Manufacturers = ["bally"],
         };
-        Assert.False(nullOpdbIds.RemoveEntry("G4JBP-MJ6jr"));
+        Assert.Throws<InvalidOperationException>(() => nullOpdbIds.RemoveEntry("G4JBP-MJ6jr"));
 
-        var shortManufacturers = new MachineTitleLookup
+        var mismatchedManufacturers = new MachineTitleLookup
         {
             Id = "corrupt-2",
             PartitionKey = "corrupt-2",
-            OpdbIds = ["G4JBP-MJ6jr"],
-            Manufacturers = null!,
-            MatchTokens = [],
+            OpdbIds = ["G4JBP-MJ6jr", "GK1Ej-MwNZr"],
+            Manufacturers = ["bally"],
+            MatchTokens = [["bally"], ["stern"]],
         };
-        Assert.True(shortManufacturers.RemoveEntry("G4JBP-MJ6jr"));
-        Assert.Empty(shortManufacturers.OpdbIds);
+        Assert.Throws<InvalidOperationException>(() => mismatchedManufacturers.RemoveEntry("G4JBP-MJ6jr"));
     }
 
     private static MachineTitleLookup NewLookup(string normalized) => new()

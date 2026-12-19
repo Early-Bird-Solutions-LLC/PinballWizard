@@ -101,9 +101,15 @@ public sealed partial class MachineTitleLookup : IEntity
     public bool RemoveEntry(string opdbId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(opdbId);
-        if (OpdbIds is null)
+        if (OpdbIds is null || Manufacturers is null
+            || OpdbIds.Count != Manufacturers.Count
+            || (MatchTokens is not null && MatchTokens.Count != OpdbIds.Count))
         {
-            return false;
+            throw new InvalidOperationException(
+                $"MachineTitleLookup '{Id}' has corrupted parallel arrays " +
+                $"(OpdbIds={OpdbIds?.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"}, " +
+                $"Manufacturers={Manufacturers?.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"}, " +
+                $"MatchTokens={MatchTokens?.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"}).");
         }
         var idx = OpdbIds.IndexOf(opdbId);
         if (idx < 0)
@@ -118,14 +124,8 @@ public sealed partial class MachineTitleLookup : IEntity
             MatchTokens = Enumerable.Range(0, OpdbIds.Count).Select(_ => new List<string>()).ToList();
         }
         OpdbIds.RemoveAt(idx);
-        if (Manufacturers is not null && idx < Manufacturers.Count)
-        {
-            Manufacturers.RemoveAt(idx);
-        }
-        if (MatchTokens is not null && idx < MatchTokens.Count)
-        {
-            MatchTokens.RemoveAt(idx);
-        }
+        Manufacturers.RemoveAt(idx);
+        MatchTokens?.RemoveAt(idx);
         return true;
     }
 }
