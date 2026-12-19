@@ -757,17 +757,11 @@ public sealed class OpdbSyncService : IOpdbSyncService
 
                 try
                 {
-                    await _machines.DeleteAsync(candidate.Id, candidate.PartitionKey, cancellationToken).ConfigureAwait(false);
-                    _logger.LogInformation(
-                        "OPDB sync phase (g): deleted stale old-partition copy of machine {MachineId} " +
-                        "(old partition '{OldPartition}' → current partition '{CurrentPartition}').",
-                        candidate.Id, candidate.PartitionKey, currentPartitionKey);
-                    cleaned++;
-
                     // Clean up stale manufacturer-qualified lookup rows (canonical + "&"/"and"
-                    // connective variants, ADR-0070) for tokens belonging only to the old
-                    // manufacturer partition. Phase (c)/(d) rows share the bare/edition key and
-                    // were already updated in-place to the current manufacturer.
+                    // connective variants, ADR-0070) BEFORE deleting the stale machine copy.
+                    // Deleting the machine first would prevent subsequent sync runs from
+                    // revisiting these rows if a lookup cleanup failed transiently.
+                    var allLookupsCleaned = true;
                     if (!string.IsNullOrWhiteSpace(candidate.Title))
                     {
                         var currentTokens = new HashSet<string>(
@@ -784,15 +778,36 @@ public sealed class OpdbSyncService : IOpdbSyncService
 
                             foreach (var staleLookupTitle in ExpandLookupTitles($"{oldMfrToken} {candidate.Title}"))
                             {
-                                await RemoveMachineFromLookupTitleAsync(
+                                var removed = await RemoveMachineFromLookupTitleAsync(
                                     candidate.Id,
                                     staleLookupTitle,
                                     purgeNow,
                                     contextDescription: $"stale old-partition '{candidate.PartitionKey}' manufacturer lookup '{staleLookupTitle}'",
                                     cancellationToken).ConfigureAwait(false);
+                                if (!removed)
+                                {
+                                    allLookupsCleaned = false;
+                                }
                             }
                         }
                     }
+
+                    if (!allLookupsCleaned)
+                    {
+                        _logger.LogWarning(
+                            "OPDB sync phase (g): one or more stale old-manufacturer lookup cleanups failed " +
+                            "for machine {MachineId} (old partition '{OldPartition}'); deferring deletion of " +
+                            "stale machine copy so the next sync retries automatically.",
+                            candidate.Id, candidate.PartitionKey);
+                        continue;
+                    }
+
+                    await _machines.DeleteAsync(candidate.Id, candidate.PartitionKey, cancellationToken).ConfigureAwait(false);
+                    _logger.LogInformation(
+                        "OPDB sync phase (g): deleted stale old-partition copy of machine {MachineId} " +
+                        "(old partition '{OldPartition}' → current partition '{CurrentPartition}').",
+                        candidate.Id, candidate.PartitionKey, currentPartitionKey);
+                    cleaned++;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -937,7 +952,7 @@ public sealed class OpdbSyncService : IOpdbSyncService
         }
     }
 
-    private async Task RemoveMachineFromLookupTitleAsync(
+    private async Task<bool> RemoveMachineFromLookupTitleAsync(
         string machineId,
         string lookupTitle,
         DateTimeOffset now,
@@ -959,6 +974,8 @@ public sealed class OpdbSyncService : IOpdbSyncService
                     await _titleLookups.UpsertAsync(oldLookup, cancellationToken).ConfigureAwait(false);
                 }
             }
+
+            return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -973,6 +990,7 @@ public sealed class OpdbSyncService : IOpdbSyncService
                 ex,
                 "OPDB sync: failed to clean up old title lookup row for machine {MachineId} ({Context}). The stale entry will produce a logged-warning fallback in MachineGroundingTool until the next sync repopulates the row.",
                 machineId, contextDescription);
+            return false;
         }
     }
 

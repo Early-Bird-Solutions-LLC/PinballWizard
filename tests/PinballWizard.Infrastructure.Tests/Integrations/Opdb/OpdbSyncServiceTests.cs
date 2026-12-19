@@ -1750,11 +1750,11 @@ public sealed class OpdbSyncServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task SyncAsync_PhaseG_ManufacturerReattribution_CleansUpStaleOldMfrConnectiveVariantLookupRows()
+    public async Task SyncAsync_PhaseG_ManufacturerReattribution_CleansUpStaleOldMfrConnectiveVariantLookupRowsBeforeDeletingMachine()
     {
-        // When Phase (g) deletes a stale old-partition copy of a connective-title
-        // machine, it must also remove the machine from stale old-manufacturer
-        // lookup rows for BOTH the canonical and connective-variant spellings.
+        // When Phase (g) purges a stale old-partition copy of a connective-title
+        // machine, it must clean up BOTH the canonical and connective-variant
+        // old-manufacturer lookup rows BEFORE deleting the stale machine copy.
         _handler.SetResponseFor("/latest-opdb.json", JsonArray(
             MachineJson("G4JBP-MJ6jr", manufacturer: "Stern Pinball, Inc.", name: "Dungeons & Dragons", commonName: "Dungeons & Dragons")));
 
@@ -1781,8 +1781,21 @@ public sealed class OpdbSyncServiceTests : IDisposable
         var staleMfrVariant = new MachineTitleLookup { Id = "bally dungeons and dragons", PartitionKey = "bally dungeons and dragons" };
         staleMfrVariant.UpsertEntry("G4JBP-MJ6jr", "bally", ["bally"]);
 
+        var callOrder = new List<string>();
         _titleLookups.GetByTitleAsync("bally Dungeons & Dragons", Arg.Any<CancellationToken>()).Returns(staleMfrCanonical);
         _titleLookups.GetByTitleAsync("bally Dungeons and Dragons", Arg.Any<CancellationToken>()).Returns(staleMfrVariant);
+        _titleLookups.DeleteByTitleAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(ci =>
+            {
+                callOrder.Add($"deleteLookup:{ci.Arg<string>()}");
+                return Task.CompletedTask;
+            });
+        _repository.DeleteAsync("G4JBP-MJ6jr", "bally", Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                callOrder.Add("deleteMachine:bally");
+                return Task.CompletedTask;
+            });
 
         var sync = new OpdbSyncService(_client, _repository, _ingestionSources, _scrapeRuns, _titleLookups,
             NullLogger<OpdbSyncService>.Instance, scraperSettings: null, _time);
@@ -1792,6 +1805,57 @@ public sealed class OpdbSyncServiceTests : IDisposable
         await _repository.Received(1).DeleteAsync("G4JBP-MJ6jr", "bally", Arg.Any<CancellationToken>());
         await _titleLookups.Received(1).DeleteByTitleAsync("bally Dungeons & Dragons", Arg.Any<CancellationToken>());
         await _titleLookups.Received(1).DeleteByTitleAsync("bally Dungeons and Dragons", Arg.Any<CancellationToken>());
+
+        // Both stale lookup deletions must precede the stale machine deletion so
+        // a failed lookup cleanup never orphans rows without a retry trigger.
+        var machineDeleteIdx = callOrder.IndexOf("deleteMachine:bally");
+        Assert.True(machineDeleteIdx > callOrder.IndexOf("deleteLookup:bally Dungeons & Dragons"));
+        Assert.True(machineDeleteIdx > callOrder.IndexOf("deleteLookup:bally Dungeons and Dragons"));
+    }
+
+    [Fact]
+    public async Task SyncAsync_PhaseG_StaleLookupCleanupThrows_DefersStaleMachineDeletionForRetry()
+    {
+        // Regression guard for PR #1130 review finding: if cleaning a stale
+        // old-manufacturer lookup row fails transiently, Phase (g) must NOT
+        // delete the stale machine copy so the next sync retries automatically
+        // instead of leaving an orphaned manufacturer-qualified lookup forever.
+        _handler.SetResponseFor("/latest-opdb.json", JsonArray(
+            MachineJson("G4JBP-MJ6jr", manufacturer: "Stern Pinball, Inc.", name: "Dungeons & Dragons", commonName: "Dungeons & Dragons")));
+
+        _repository.GetByOpdbIdAsync("G4JBP-MJ6jr", "stern", Arg.Any<CancellationToken>()).Returns((Machine?)null);
+
+        var staleCopy = new Machine
+        {
+            Id = "G4JBP-MJ6jr",
+            PartitionKey = "bally",
+            ManufacturerDisplayName = "Bally",
+            Title = "Dungeons & Dragons",
+            FirstSeenAt = NowFixed,
+            LastSeenAt = NowFixed,
+        };
+        _repository.StreamCrossPartitionAsync(
+            Arg.Is<string>(q => q == "SELECT * FROM c"),
+            Arg.Any<IReadOnlyDictionary<string, object>?>(),
+            Arg.Any<CancellationToken>())
+            .Returns(_ => SingleMachineStream(staleCopy));
+
+        var staleMfrCanonical = new MachineTitleLookup { Id = "bally dungeons & dragons", PartitionKey = "bally dungeons & dragons" };
+        staleMfrCanonical.UpsertEntry("G4JBP-MJ6jr", "bally", ["bally"]);
+
+        _titleLookups.GetByTitleAsync("bally Dungeons & Dragons", Arg.Any<CancellationToken>()).Returns(staleMfrCanonical);
+        _titleLookups.GetByTitleAsync("bally Dungeons and Dragons", Arg.Any<CancellationToken>())
+            .ThrowsAsync(new HttpRequestException("simulated transient Cosmos failure"));
+
+        var sync = new OpdbSyncService(_client, _repository, _ingestionSources, _scrapeRuns, _titleLookups,
+            NullLogger<OpdbSyncService>.Instance, scraperSettings: null, _time);
+        var result = await sync.SyncAsync(OpdbSyncMode.Apply, CancellationToken.None);
+
+        // Stale machine copy was preserved so the next sync retries the failed variant cleanup.
+        Assert.Equal(0, result.StalePartitionsCleaned);
+        await _repository.DidNotReceive().DeleteAsync("G4JBP-MJ6jr", "bally", Arg.Any<CancellationToken>());
+        // The non-failing canonical stale lookup was still cleaned up.
+        await _titleLookups.Received(1).DeleteByTitleAsync("bally Dungeons & Dragons", Arg.Any<CancellationToken>());
     }
 
     [Fact]
