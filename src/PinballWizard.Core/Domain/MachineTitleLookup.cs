@@ -101,6 +101,10 @@ public sealed partial class MachineTitleLookup : IEntity
     public bool RemoveEntry(string opdbId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(opdbId);
+        if (OpdbIds is null)
+        {
+            return false;
+        }
         var idx = OpdbIds.IndexOf(opdbId);
         if (idx < 0)
         {
@@ -114,8 +118,14 @@ public sealed partial class MachineTitleLookup : IEntity
             MatchTokens = Enumerable.Range(0, OpdbIds.Count).Select(_ => new List<string>()).ToList();
         }
         OpdbIds.RemoveAt(idx);
-        Manufacturers.RemoveAt(idx);
-        MatchTokens?.RemoveAt(idx);
+        if (Manufacturers is not null && idx < Manufacturers.Count)
+        {
+            Manufacturers.RemoveAt(idx);
+        }
+        if (MatchTokens is not null && idx < MatchTokens.Count)
+        {
+            MatchTokens.RemoveAt(idx);
+        }
         return true;
     }
 }

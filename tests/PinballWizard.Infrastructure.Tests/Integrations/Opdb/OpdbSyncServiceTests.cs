@@ -1859,6 +1859,46 @@ public sealed class OpdbSyncServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task SyncAsync_PhaseG_MalformedLookupRowThrowsJsonException_DoesNotAbortSyncAndDefersMachineDelete()
+    {
+        // Regression guard for PR #1130 Bugbot finding: a malformed Cosmos lookup
+        // row causing JsonException during Phase (g) must NOT abort OPDB sync; it
+        // logs a warning, defers stale machine deletion, and lets the sync finish.
+        _handler.SetResponseFor("/latest-opdb.json", JsonArray(
+            MachineJson("G4JBP-MJ6jr", manufacturer: "Stern Pinball, Inc.", name: "Dungeons & Dragons", commonName: "Dungeons & Dragons")));
+
+        _repository.GetByOpdbIdAsync("G4JBP-MJ6jr", "stern", Arg.Any<CancellationToken>()).Returns((Machine?)null);
+
+        var staleCopy = new Machine
+        {
+            Id = "G4JBP-MJ6jr",
+            PartitionKey = "bally",
+            ManufacturerDisplayName = "Bally",
+            Title = "Dungeons & Dragons",
+            FirstSeenAt = NowFixed,
+            LastSeenAt = NowFixed,
+        };
+        _repository.StreamCrossPartitionAsync(
+            Arg.Is<string>(q => q == "SELECT * FROM c"),
+            Arg.Any<IReadOnlyDictionary<string, object>?>(),
+            Arg.Any<CancellationToken>())
+            .Returns(_ => SingleMachineStream(staleCopy));
+
+        _titleLookups.GetByTitleAsync("bally Dungeons & Dragons", Arg.Any<CancellationToken>())
+            .ThrowsAsync(new JsonException("malformed lookup JSON"));
+        _titleLookups.GetByTitleAsync("bally Dungeons and Dragons", Arg.Any<CancellationToken>())
+            .Returns((MachineTitleLookup?)null);
+
+        var sync = new OpdbSyncService(_client, _repository, _ingestionSources, _scrapeRuns, _titleLookups,
+            NullLogger<OpdbSyncService>.Instance, scraperSettings: null, _time);
+        var result = await sync.SyncAsync(OpdbSyncMode.Apply, CancellationToken.None);
+
+        Assert.Equal(1, result.Inserted);
+        Assert.Equal(0, result.StalePartitionsCleaned);
+        await _repository.DidNotReceive().DeleteAsync("G4JBP-MJ6jr", "bally", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task SyncAsync_ThenGetMachineByTitle_AndSpelledOut_ResolvesOnFirstPointReadWithCollisions()
     {
         // End-to-end Option B behavior proof (issue #609): run OpdbSyncService

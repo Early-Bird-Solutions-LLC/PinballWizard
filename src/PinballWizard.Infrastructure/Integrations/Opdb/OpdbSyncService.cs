@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -813,11 +814,12 @@ public sealed class OpdbSyncService : IOpdbSyncService
                 {
                     throw;
                 }
-                catch (Exception deleteEx) when (deleteEx is CosmosException or HttpRequestException)
+                catch (Exception deleteEx) when (deleteEx is CosmosException or HttpRequestException
+                                                              or InvalidOperationException or JsonException)
                 {
                     _logger.LogWarning(
                         deleteEx,
-                        "OPDB sync phase (g): failed to delete stale partition copy {MachineId} from " +
+                        "OPDB sync phase (g): failed to clean up stale partition copy {MachineId} from " +
                         "partition '{OldPartition}'; will retry on next sync.",
                         candidate.Id, candidate.PartitionKey);
                 }
@@ -981,11 +983,13 @@ public sealed class OpdbSyncService : IOpdbSyncService
         {
             throw;
         }
-        catch (Exception ex) when (ex is CosmosException or HttpRequestException or OperationCanceledException)
+        catch (Exception ex) when (ex is CosmosException or HttpRequestException
+                                       or OperationCanceledException or InvalidOperationException
+                                       or JsonException)
         {
-            // Old-lookup cleanup: transient Cosmos or network failure. The stale
-            // lookup row produces a warning-logged fallback in MachineGroundingTool
-            // until the next sync repopulates it — recoverable without action.
+            // Old-lookup cleanup: transient Cosmos/network failure or malformed lookup row.
+            // Logged at warning and returned as false so callers (e.g. Phase g) defer
+            // deleting the stale machine copy without aborting the overall OPDB sync.
             _logger.LogWarning(
                 ex,
                 "OPDB sync: failed to clean up old title lookup row for machine {MachineId} ({Context}). The stale entry will produce a logged-warning fallback in MachineGroundingTool until the next sync repopulates the row.",
@@ -1002,13 +1006,9 @@ public sealed class OpdbSyncService : IOpdbSyncService
             MachineTitleLookup.NormalizeTitle(title),
         };
 
-        foreach (var variant in MachineTitleLookup.GenerateConnectiveVariants(title))
-        {
-            if (seenNormalized.Add(MachineTitleLookup.NormalizeTitle(variant)))
-            {
-                titles.Add(variant);
-            }
-        }
+        titles.AddRange(
+            MachineTitleLookup.GenerateConnectiveVariants(title)
+                .Where(variant => seenNormalized.Add(MachineTitleLookup.NormalizeTitle(variant))));
 
         return titles;
     }

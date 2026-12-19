@@ -292,6 +292,33 @@ public sealed class MachineTitleLookupTests
         Assert.Equal(["sega"], lookup.MatchTokens[1]); // moved to end by upsert
     }
 
+    [Fact]
+    public void RemoveEntry_CorruptedNullOrShortArrays_DoesNotThrow()
+    {
+        // Regression guard for PR #1130: corrupted Cosmos lookup rows with null
+        // OpdbIds or missing/short Manufacturers must not throw NullReferenceException
+        // or ArgumentOutOfRangeException during cleanup.
+        var nullOpdbIds = new MachineTitleLookup
+        {
+            Id = "corrupt-1",
+            PartitionKey = "corrupt-1",
+            OpdbIds = null!,
+            Manufacturers = null!,
+        };
+        Assert.False(nullOpdbIds.RemoveEntry("G4JBP-MJ6jr"));
+
+        var shortManufacturers = new MachineTitleLookup
+        {
+            Id = "corrupt-2",
+            PartitionKey = "corrupt-2",
+            OpdbIds = ["G4JBP-MJ6jr"],
+            Manufacturers = null!,
+            MatchTokens = [],
+        };
+        Assert.True(shortManufacturers.RemoveEntry("G4JBP-MJ6jr"));
+        Assert.Empty(shortManufacturers.OpdbIds);
+    }
+
     private static MachineTitleLookup NewLookup(string normalized) => new()
     {
         Id = normalized,
