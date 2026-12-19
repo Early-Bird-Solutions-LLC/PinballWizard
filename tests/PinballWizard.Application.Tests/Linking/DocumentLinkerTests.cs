@@ -1409,6 +1409,169 @@ public class DocumentLinkerTests
             Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<EditionScope>(), Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_ConflictingTier2FilenameFamily_ClearsFallbackAndDoesNotMisLink()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Tier 1 captures Monster Bash (Gr3EW), then Tier 2's filename matches
+        // Attack from Mars (G4do5) with no edition token (returns null without
+        // setting ambiguity). The conflicting Tier-2 family must clear the Tier-1
+        // fallback so an Attack from Mars manual is never fanned out onto Monster Bash.
+        var machines = MakeCgcMonsterBashFamily().Concat(MakeCgcAttackFromMarsFamily()).ToArray();
+        var raw = MakeRaw(
+            fileUrl: "https://www.chicago-gaming.com/coinop/Attack_from_Mars_Manual.pdf",
+            discoveryUrl: "https://www.chicago-gaming.com/coinop/monster-bash",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.ChicagoGamingGamePage,
+            game: new GameReference
+            {
+                Title = "Monster Bash",
+                Slug = "monster-bash",
+                GamePageUrl = "https://www.chicago-gaming.com/coinop/monster-bash",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter, machines: machines);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.NotInCatalog, result.FinalStatus);
+        Assert.Null(result.ResolutionStrategy);
+        Assert.Empty(result.LinkedMachineIds);
+        await docWriter.DidNotReceive().UpsertFromRawAsync(
+            Arg.Any<RawDocumentRecord>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<EditionScope>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1EditionFamily_SameTier2FilenameFamily_StillFallsBackToFranchiseWide()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Positive counterpart: Tier 2's filename matches the SAME Monster Bash
+        // family (Gr3EW) with no edition token. Filename agrees with Tier 1, so the
+        // Tier-1 FranchiseWide fallback remains intact.
+        var monsterBash = MakeCgcMonsterBashFamily();
+        var raw = MakeRaw(
+            fileUrl: "https://www.chicago-gaming.com/coinop/Monster_Bash_Manual.pdf",
+            discoveryUrl: "https://www.chicago-gaming.com/coinop/monster-bash",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.ChicagoGamingGamePage,
+            game: new GameReference
+            {
+                Title = "Monster Bash",
+                Slug = "monster-bash",
+                GamePageUrl = "https://www.chicago-gaming.com/coinop/monster-bash",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter, machines: monsterBash);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.Linked, result.FinalStatus);
+        Assert.Equal("game_slug_resolver_family", result.ResolutionStrategy);
+        Assert.Equal(EditionScope.FranchiseWide, result.EditionScope);
+        Assert.Equal(3, result.LinkedMachineIds.Count);
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1AmbiguousSlug_EraResolvedPlusSameFamilyXref_PreservesEraLink()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Game.Slug "iron-maiden" matches both the 1981 exact title (G4yZN) and the
+        // 2018 long-side family's slug (G4dOQ), so MachineResolver returns Ambiguous
+        // and AdjustForEraCollision resolves it to the 2018 family (G4dOQ). A second
+        // xref for the SAME 2018 family ("iron-maiden-legacy-of-the-beast") with no
+        // edition signal must recognize the resolved G4dOQ group identity and preserve
+        // the era-resolved link rather than discarding it.
+        var stern1981 = MakeMachine(id: "G4yZN-MDEP7", manufacturer: "stern", title: "Iron Maiden", slug: "");
+        stern1981.GroupId = "G4yZN"; stern1981.Year = 1981; stern1981.ManufacturerSlugs.Clear();
+        var pro2018 = MakeMachine(id: "G4dOQ-MyNbb", manufacturer: "stern", title: "Iron Maiden: Legacy of the Beast", slug: "iron-maiden");
+        pro2018.GroupId = "G4dOQ"; pro2018.Year = 2018; pro2018.EditionTokens = ["pro"];
+        pro2018.ManufacturerSlugs["stern-alt"] = "iron-maiden-legacy-of-the-beast";
+        var le2018 = MakeMachine(id: "G4dOQ-MW970", manufacturer: "stern", title: "Iron Maiden: Legacy of the Beast", slug: "iron-maiden");
+        le2018.GroupId = "G4dOQ"; le2018.Year = 2018; le2018.EditionTokens = ["le"];
+        le2018.ManufacturerSlugs["stern-alt"] = "iron-maiden-legacy-of-the-beast";
+
+        var raw = MakeRaw(
+            fileUrl: "https://sternpinball.com/wp-content/uploads/manual.pdf",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.GamePage,
+            crossRefs: [GamePageXref("iron-maiden-legacy-of-the-beast")],
+            game: new GameReference
+            {
+                Title = "Iron Maiden",
+                Slug = "iron-maiden",
+                GamePageUrl = "https://sternpinball.com/game/iron-maiden/",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter,
+            machines: [stern1981, pro2018, le2018]);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.Linked, result.FinalStatus);
+        Assert.Equal("game_slug_resolver_era", result.ResolutionStrategy);
+        Assert.Equal(2, result.LinkedMachineIds.Count);
+        Assert.Contains("G4dOQ-MyNbb", result.LinkedMachineIds);
+        Assert.Contains("G4dOQ-MW970", result.LinkedMachineIds);
+        Assert.DoesNotContain("G4yZN-MDEP7", result.LinkedMachineIds);
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1DirectSlug_PlusUnresolvedAmbiguousXref_PreservesDirectLink()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Game.Slug cleanly resolves Deadpool, while a secondary cross-ref hits an
+        // unresolved Ambiguous outcome (returns null). The non-resolving xref must
+        // not discard the surviving Game.Slug link.
+        var deadpool = MakeMachine(id: "AAAA-0001", manufacturer: "stern", title: "Deadpool", slug: "deadpool");
+        deadpool.GroupId = "GrpDeadpool";
+        var mysteryA = MakeMachine(id: "BBBB-0001", manufacturer: "stern", title: "Mystery Alpha", slug: "mystery");
+        mysteryA.GroupId = "GrpMysteryA";
+        var mysteryB = MakeMachine(id: "CCCC-0002", manufacturer: "stern", title: "Mystery Beta", slug: "mystery");
+        mysteryB.GroupId = "GrpMysteryB";
+
+        var raw = MakeRaw(
+            fileUrl: "https://sternpinball.com/wp-content/uploads/manual.pdf",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.GamePage,
+            crossRefs: [GamePageXref("mystery")],
+            game: new GameReference
+            {
+                Title = "Deadpool",
+                Slug = "deadpool",
+                GamePageUrl = "https://sternpinball.com/game/deadpool/",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter,
+            machines: [deadpool, mysteryA, mysteryB]);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.Linked, result.FinalStatus);
+        Assert.Equal("game_slug_resolver", result.ResolutionStrategy);
+        Assert.Equal(["AAAA-0001"], result.LinkedMachineIds);
+    }
+
     // -------------------------------------------------------------------------
     // Tier 2 — Edition-aware resolution (same-franchise edition family)
     // -------------------------------------------------------------------------
