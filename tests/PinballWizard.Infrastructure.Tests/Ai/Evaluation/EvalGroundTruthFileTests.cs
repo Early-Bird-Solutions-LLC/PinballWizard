@@ -82,6 +82,25 @@ public sealed class EvalGroundTruthFileTests
         Assert.NotEmpty(scopeRow.ExpectedCitationSet);
     }
 
+    [Fact]
+    public void V2_ContainsRerankerSensitiveRegressionFixture()
+    {
+        // Asserts the reranker-sensitive regression fixture (#717, deferred
+        // from PR #716 until backed by live score data) is present and
+        // well-formed. The row must be a must-answer grounded question
+        // (acceptable_refusal=false, refusal_required=false) with a non-empty
+        // expected_citation_set — if the 0.35 rag.retrieval_minimum_score
+        // floor cuts its mid-relevance chunks and forces a refusal, the eval
+        // must fail rather than silently treat refusal as acceptable.
+        var path = LocateGroundTruthFile("wizard.v2.jsonl");
+        var questions = EvalQuestionParser.ParseFile(path);
+
+        var rerankerRow = Assert.Single(questions, q => q.Slice == "reranker-sensitive");
+        Assert.NotEmpty(rerankerRow.ExpectedCitationSet);
+        Assert.False(rerankerRow.AcceptableRefusal);
+        Assert.False(rerankerRow.RefusalRequired);
+    }
+
     private static string LocateGroundTruthFile(string fileName)
     {
         // Search upward from the test binary's directory until we find
