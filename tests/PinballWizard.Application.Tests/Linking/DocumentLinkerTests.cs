@@ -1572,6 +1572,94 @@ public class DocumentLinkerTests
         Assert.Equal(["AAAA-0001"], result.LinkedMachineIds);
     }
 
+    [Fact]
+    public async Task LinkAsync_Tier1GameSlug_EraRejectedPlusResolvingXref_StaysNeedsReview_NeverLinksXref()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Primary provenance slug ("iron-maiden") is era-rejected (#596), while a
+        // weaker cross-reference ("/game/deadpool/") cleanly resolves to a different
+        // game. Refusal of the stronger primary provenance slug must block Tier 1
+        // and land in NeedsReview — never link to Deadpool.
+        var stern1981 = MakeMachine(id: "G4yZN-MDEP7", manufacturer: "stern", title: "Iron Maiden", slug: "iron-maiden");
+        stern1981.GroupId = "G4yZN"; stern1981.Year = 1981; stern1981.EditionTokens = ["widebody"];
+        var stern2018 = MakeMachine(id: "G4dOQ-M2018", manufacturer: "stern", title: "Iron Maiden: Legacy of the Beast", slug: "");
+        stern2018.GroupId = "G4dOQ"; stern2018.Year = 2018; stern2018.EditionTokens = ["pro", "premium", "le"];
+        var deadpool = MakeMachine(id: "AAAA-0001", manufacturer: "stern", title: "Deadpool", slug: "deadpool");
+        deadpool.GroupId = "GrpDeadpool";
+
+        var raw = MakeRaw(
+            fileUrl: "https://sternpinball.com/wp-content/uploads/manual.pdf",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.GamePage,
+            crossRefs: [GamePageXref("deadpool")],
+            game: new GameReference
+            {
+                Title = "Iron Maiden",
+                Slug = "iron-maiden",
+                GamePageUrl = "https://sternpinball.com/game/iron-maiden/",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter,
+            machines: [stern1981, stern2018, deadpool]);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.NeedsReview, result.FinalStatus);
+        Assert.Empty(result.LinkedMachineIds);
+        await docWriter.DidNotReceive().UpsertFromRawAsync(
+            Arg.Any<RawDocumentRecord>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<EditionScope>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task LinkAsync_Tier1GameSlug_AmbiguousPlusResolvingXref_StaysNeedsReview_NeverLinksXref()
+    {
+        var rawRepo = Substitute.For<IRawDocumentRepository>();
+        var overrideRepo = Substitute.For<ILinkOverrideRepository>();
+        var machineRepo = Substitute.For<IMachineRepository>();
+        var docWriter = Substitute.For<IScrapedDocumentRepository>();
+
+        // Primary provenance slug ("mystery") is Ambiguous across two distinct games,
+        // while a weaker cross-reference ("/game/deadpool/") cleanly resolves to
+        // Deadpool. The ambiguous primary slug must route to NeedsReview rather than
+        // letting the cross-reference link to a different game.
+        var mysteryA = MakeMachine(id: "BBBB-0001", manufacturer: "stern", title: "Mystery Alpha", slug: "mystery");
+        mysteryA.GroupId = "GrpMysteryA";
+        var mysteryB = MakeMachine(id: "CCCC-0002", manufacturer: "stern", title: "Mystery Beta", slug: "mystery");
+        mysteryB.GroupId = "GrpMysteryB";
+        var deadpool = MakeMachine(id: "AAAA-0001", manufacturer: "stern", title: "Deadpool", slug: "deadpool");
+        deadpool.GroupId = "GrpDeadpool";
+
+        var raw = MakeRaw(
+            fileUrl: "https://sternpinball.com/wp-content/uploads/manual.pdf",
+            docType: DocumentType.Manual,
+            sourceType: SourceType.GamePage,
+            crossRefs: [GamePageXref("deadpool")],
+            game: new GameReference
+            {
+                Title = "Mystery",
+                Slug = "mystery",
+                GamePageUrl = "https://sternpinball.com/game/mystery/",
+            });
+
+        var linker = BuildLinker(rawRepo, overrideRepo, machineRepo, docWriter,
+            machines: [mysteryA, mysteryB, deadpool]);
+
+        await linker.InitializeAsync(CancellationToken.None);
+        var result = await linker.LinkAsync(raw, CancellationToken.None);
+
+        Assert.Equal(LinkStatus.NeedsReview, result.FinalStatus);
+        Assert.Empty(result.LinkedMachineIds);
+        await docWriter.DidNotReceive().UpsertFromRawAsync(
+            Arg.Any<RawDocumentRecord>(), Arg.Any<string>(), Arg.Any<string>(),
+            Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<EditionScope>(), Arg.Any<CancellationToken>());
+    }
+
     // -------------------------------------------------------------------------
     // Tier 2 — Edition-aware resolution (same-franchise edition family)
     // -------------------------------------------------------------------------

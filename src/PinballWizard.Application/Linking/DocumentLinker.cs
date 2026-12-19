@@ -732,6 +732,14 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
             var (result, groupId, participates) = ResolveSlugViaResolver(
                 raw, gameSlug, mfrHint, filename, ambiguity, familyFallback,
                 "game_slug_resolver", "game_slug_resolver_edition", "game_slug_resolver_edition_group");
+            if (ambiguity.Last is not null)
+            {
+                // The primary game-page provenance slug was explicitly refused
+                // (ambiguous or era-colliding). Never let a weaker cross-reference
+                // slug override that refusal and cite a different game.
+                familyFallback.MarkConflicted();
+                return null;
+            }
             if (participates)
             {
                 hasMatchedSlug = true;
@@ -748,6 +756,14 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
             var (result, groupId, participates) = ResolveSlugViaResolver(
                 raw, slug, mfrHint, filename, ambiguity, familyFallback,
                 "xref_slug_resolver", "xref_slug_resolver_edition", "xref_slug_resolver_edition_group");
+            if (ambiguity.Last is not null && resolved is null)
+            {
+                // No concrete link has been established and this cross-reference
+                // slug was explicitly refused as ambiguous or era-colliding — bail
+                // out so a later cross-reference cannot silently win over it.
+                familyFallback.MarkConflicted();
+                return null;
+            }
             if (!participates) continue;
 
             if (!hasMatchedSlug)
@@ -876,23 +892,16 @@ public sealed class DocumentLinker : IDocumentLinker, IDisposable
     // multiple groups or the list is empty.
     private string? SingleGroupKey(IReadOnlyList<string> machineIds)
     {
-        string? groupKey = null;
-        foreach (var id in machineIds)
-        {
-            var key = _machinesById.TryGetValue(id, out var machine)
+        var distinctKeys = machineIds
+            .Select(id => _machinesById.TryGetValue(id, out var machine)
                 && !string.IsNullOrEmpty(machine.GroupId)
                 ? machine.GroupId
-                : id;
-            if (groupKey is null)
-            {
-                groupKey = key;
-            }
-            else if (!string.Equals(groupKey, key, StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-        }
-        return groupKey;
+                : id)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(2)
+            .ToList();
+
+        return distinctKeys.Count == 1 ? distinctKeys[0] : null;
     }
 
     // Issue #596. A provenance slug or filename that is only the shared franchise
